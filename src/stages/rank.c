@@ -3,7 +3,7 @@
  *    Description: the game's rank (direct page 61) and the HURRY UP's timer
  *    Version:     0.1.0
  *    Created:     06-11-2026
- *    Modified:    11-11-2026
+ *    Modified:    30-12-2026
  *    Author:      Sebastian Toyos
  *
  *    The Simpsons (arcade, Konami 1991): the game's 053248 program decompiled into C by
@@ -91,7 +91,7 @@ void rank_check_frame_limit(void)
 }
 
 /* Counts idle frames; after 256 puts in the HURRY UP */
-void hurry_up_timer(void)
+void hurry_up_timer_4p(void)
 {
 	uint32_t carry = 0;
 	uint8_t list_number = 0;
@@ -119,7 +119,42 @@ void hurry_up_timer(void)
 	if (hurry_frames < 0x100u)
 		return;
 	list_number = 2u;
-	vector_find_free_slot(list_number, &hurry_object, &carry);
+	vector_find_free_slot_4p(list_number, &hurry_object, &carry);
+	hurry_up_object = hurry_object;
+	hurry_up_out = 1u;
+	OBJECT(hurry_object)->type = 8;
+	hurry_up_frames = 0u;
+}
+
+/* Counts idle frames; after 256 puts in the HURRY UP */
+void hurry_up_timer_2pa(void)
+{
+	uint32_t carry = 0;
+	uint16_t hurry_object = 0, list_number = 0;
+	uint8_t enemies_in_play = 0;
+	uint16_t old_hurry_frames = 0, new_hurry_frames = 0, hurry_frames = 0;
+
+	old_hurry_frames = hurry_up_frames;
+	new_hurry_frames = old_hurry_frames + 1u;
+	hurry_up_frames = new_hurry_frames;
+	if (hurry_up_out != 0u)
+		hurry_up_frames = 0u;
+	enemies_in_play = io_read8(enemies_entered);
+	if (enemies_in_play != 0u)
+		hurry_up_frames = 0u;
+	if (stage_scrolls_on == 0u)
+		hurry_up_frames = 0u;
+	if (camera_x_held != 0u)
+		hurry_up_frames = 0u;
+	if (camera_y_held != 0u)
+		hurry_up_frames = 0u;
+	if ((uint16_t)camera_x_speed != 0u)
+		hurry_up_frames = 0u;
+	hurry_frames = hurry_up_frames;
+	if (hurry_frames < 0x100u)
+		return;
+	list_number = 2u;
+	vector_find_free_slot_2pa(&hurry_object, &list_number, &carry);
 	hurry_up_object = hurry_object;
 	hurry_up_out = 1u;
 	OBJECT(hurry_object)->type = 8;
@@ -138,4 +173,16 @@ void set_spawn_level(void)
 	else
 		level += difficulty_setting;
 	difficulty = level;
+}
+
+/* Bank 20's entry to gauges_byte_to_bcd for the other banks (coin_title_draw prints the credits with it) */
+void byte_to_bcd(uint16_t *p_value, uint32_t *p_past_99)
+{
+	uint16_t value = (uint16_t)*p_value;
+	uint32_t past_99 = *p_past_99;
+	uint16_t ignored16 = 0;
+
+	*p_value = value;
+	gauges_byte_to_bcd(&ignored16, p_value, &past_99);
+	*p_past_99 = past_99;
 }

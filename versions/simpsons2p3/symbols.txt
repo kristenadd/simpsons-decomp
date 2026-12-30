@@ -1,0 +1,34 @@
+# The Simpsons (2 Players World, set 3, MAME's simpsons2p3): the version's own symbols. tools/match_version.py --from
+# simpsons2p carries the 2 players World version's symbols over to this version's places
+# (build/versions/simpsons2p3/symbols.txt) and adds these lines after them. Sets 2 and 3 are one program but for some 180
+# bytes from 05FDBB; the World version (set 1) is the same game with its fixed program and the EEPROM's bank moved.
+
+# --- the data the carry could not take: its bytes changed (pointers to what moved) and no instruction names it
+# the layers' records, and the fixed program's data after them, B0 before the World version's (layer_maps 07ECE7 there,
+# 07EC37 here): the scene tables are their maps and maps_high fields (07EC3B+06 = EC93, +10 = EDDB; 07EC4D+06 = ECB3,
+# +10 = EE6D)
+07EC3B  table  layers[2]  layer_map
+07EC93  table  map_scenes_a[4]  u16 scene_area
+07ECB3  table  map_scenes_b[4]  u16 scene_area
+07EDDB  table  map_scenes_a_high[15]  u16 scene_area
+07EE6D  table  map_scenes_b_high[15]  u16 scene_area
+# the last six words of bank 27's animation entries, as in the World version (the chip is the same there)
+04EA08  table  unreached_animation_entries[6]  u16
+
+# --- the EEPROM's bank: set 1's unused_eeprom_send_ones (05EA04) is not here, and the delay after it is shorter
+05EA16  func  eeprom_long_delay
+comment eeprom_long_delay Waits a run of NOPs (the EEPROM's send and receive routines call it between the clock's edges)
+
+# unused routines the carry placed in the wrong code (the analysis does not reach them, so its instructions there were
+# paired with others'): their banks' chip is the World version's, so they are where it has them
+drop unused_stage_8_end_blink
+025365  func  unused_stage_8_end_blink
+comment unused_stage_8_end_blink Unused: would blink an object by the frame and play a sound (4500) every 32 frames.
+drop unused_obstacle_idle
+02E1F0  func  unused_obstacle_idle
+comment unused_obstacle_idle Unused: does nothing.
+
+# --- bank 1F: a player's second sprite's handlers by its state (03EAB3 "LDX #$7E5B; JMP [A,X]"): fourteen, up to
+# player_overhead_heights (03FE77); read on, that table's bytes would be an entry, which this version's fixed program
+# has at the start of an instruction
+03FE5B  data  player_second_sprite_handlers  record=2 count=14 code=0

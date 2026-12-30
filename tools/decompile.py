@@ -11,9 +11,17 @@ The script is the core's (arcade-decomp, which tools/core holds); tools/game_pro
 Its usage is the core's: python tools/decompile.py [rom folder or .zip] [--check] [--checks] [--trace] [--out DIR]
 [--symbols FILE] [--variables FILE].
 """
+import os
 import runpy
+import subprocess
 import sys
 from pathlib import Path
+
+# The decompiler walks sets, whose order Python changes from run to run: with some orders it writes a variable as a
+# field of a pointer that is not there (spawn_stage_objects' camera_x as SPAWN(x)->x). One order, so that every run
+# writes the same C
+if os.environ.get("PYTHONHASHSEED") != "0":
+    sys.exit(subprocess.call([sys.executable, *sys.argv], env={**os.environ, "PYTHONHASHSEED": "0"}))
 
 TOOLS = Path(__file__).resolve().parent
 sys.path[:0] = [str(TOOLS / "core"), str(TOOLS)]

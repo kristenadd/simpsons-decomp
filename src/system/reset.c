@@ -3,7 +3,7 @@
  *    Description: clearing the variables of a stage, of a game, and the scores
  *    Version:     0.1.0
  *    Created:     06-11-2026
- *    Modified:    11-11-2026
+ *    Modified:    30-12-2026
  *    Author:      Sebastian Toyos
  *
  *    The Simpsons (arcade, Konami 1991): the game's 053248 program decompiled into C by
@@ -33,7 +33,7 @@ uint16_t reset_for_stage(void)
 /* Sets the sprite chip's offsets for the flip setting, clears the objects, the variables the game keeps
    in the tile chip's RAM (1840-18FF) and the palette jobs (3C00-3DFF), and a byte of each player's
    record. */
-uint16_t reset_sprites_and_objects(void)
+uint16_t reset_sprites_and_objects_4p(void)
 {
 	uint16_t clear_from = 0, clear_to = 0, count = 0, ignored16 = 0, ignored16_2 = 0;
 
@@ -53,7 +53,7 @@ uint16_t reset_sprites_and_objects(void)
 	}
 	sprite_scroll_x_pad = 0u;
 	sprite_scroll_y_pad = 0u;
-	clear_objects(&ignored16, &ignored16_2);
+	clear_objects_4p(&ignored16, &ignored16_2);
 	clear_from = scene_state;
 	clear_to = scene_substate;
 	io_write8(scene_state, 0u);
@@ -87,7 +87,83 @@ uint16_t reset_sprites_and_objects(void)
 		clear_to++;
 		count--;
 	}
-	clear_objects(&ignored16, &ignored16_2);
+	clear_objects_4p(&ignored16, &ignored16_2);
+	clear_from = palette_jobs;
+	clear_to = 0x3C01u;
+	io_write8(palette_jobs, 0u);
+	count = 0x1FFu;
+	while (count != 0u)
+	{
+		mem_write8(clear_to, mem_read8(clear_from));
+		clear_from++;
+		clear_to++;
+		count--;
+	}
+	marge_entry_status = 0u;
+	homer_entry_status = 0u;
+	bart_entry_status = 0u;
+	lisa_entry_status = 0u;
+	return count;
+}
+
+/* Sets the sprite chip's offsets for the flip setting, clears the objects, the variables the game keeps
+   in the tile chip's RAM (1840-18FF) and the palette jobs (3C00-3DFF), and a byte of each player's
+   record. */
+uint16_t reset_sprites_and_objects_2pa(void)
+{
+	uint16_t clear_from = 0, clear_to = 0, count = 0, ignored16 = 0, ignored16_2 = 0, ignored16_3 = 0;
+
+	if (flip_screen != 0u)
+	{
+		io_write16(sprite_chip_scroll_x, 0x255u);
+		sprite_scroll_x = 0x255u;
+		io_write16(sprite_chip_scroll_y, 0x71u);
+		sprite_scroll_y = 0x71u;
+	}
+	else
+	{
+		io_write16(sprite_chip_scroll_x, 0x15u);
+		sprite_scroll_x = 0x15u;
+		io_write16(sprite_chip_scroll_y, 0x261u);
+		sprite_scroll_y = 0x261u;
+	}
+	sprite_scroll_x_pad = 0u;
+	sprite_scroll_y_pad = 0u;
+	clear_objects_2pa(&ignored16, &ignored16_2, &ignored16_3);
+	clear_from = scene_state;
+	clear_to = scene_substate;
+	io_write8(scene_state, 0u);
+	count = 0x1Fu;
+	while (count != 0u)
+	{
+		mem_write8(clear_to, mem_read8(clear_from));
+		clear_from++;
+		clear_to++;
+		count--;
+	}
+	clear_from = 0x1860u;
+	clear_to = 0x1861u;
+	io_write8(0x1860u, 0u);
+	count = 0x7Fu;
+	while (count != 0u)
+	{
+		mem_write8(clear_to, mem_read8(clear_from));
+		clear_from++;
+		clear_to++;
+		count--;
+	}
+	clear_from = bonus_2_state;
+	clear_to = bonus_2_timer;
+	io_write8(bonus_2_state, 0u);
+	count = 0x1Fu;
+	while (count != 0u)
+	{
+		mem_write8(clear_to, mem_read8(clear_from));
+		clear_from++;
+		clear_to++;
+		count--;
+	}
+	clear_objects_2pa(&ignored16, &ignored16_2, &ignored16_3);
 	clear_from = palette_jobs;
 	clear_to = 0x3C01u;
 	io_write8(palette_jobs, 0u);
@@ -165,4 +241,11 @@ uint16_t reset_for_play(void)
 	unused_lisa_word_2 = 0u;
 	unused_lisa_byte = 0u;
 	return reset_sprites_and_objects();
+}
+
+/* Clears the palette (clear_palette), then goes on into reset_for_game */
+uint16_t reset_for_game_from_dark(void)
+{
+	clear_palette();
+	return reset_for_game();
 }

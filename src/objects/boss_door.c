@@ -3,7 +3,7 @@
  *    Description: the door stage 3's boss comes out of
  *    Version:     0.1.0
  *    Created:     06-11-2026
- *    Modified:    11-11-2026
+ *    Modified:    30-12-2026
  *    Author:      Sebastian Toyos
  *
  *    The Simpsons (arcade, Konami 1991): the game's 053248 program decompiled into C by
@@ -71,7 +71,7 @@ uint16_t boss_door_stage_8(uint16_t object)
 
 /* Keeps itself in 1852 and puts in its other half (list 1 type F4, which has no handler) in front of it,
    both kind 13, closed (animation 85). */
-uint16_t boss_door_set_up(uint16_t object)
+uint16_t boss_door_set_up_4p(uint16_t object)
 {
 	uint32_t slot_found = 0;
 	uint8_t list = 0;
@@ -81,7 +81,45 @@ uint16_t boss_door_set_up(uint16_t object)
 
 	io_write16(stage_kept_object, object);
 	list = 1u;
-	vector_find_free_slot(list, &other_half, &slot_found);
+	vector_find_free_slot_4p(list, &other_half, &slot_found);
+	if (slot_found)
+	{
+		OBJECT(other_half)->type = -0xC;
+		OBJECT(object)->boss_door.other_half = other_half;
+		OBJECT(object)->flags = 0x80u;
+		door_x = 0x2E0u - camera_x;
+		OBJECT(object)->x = door_x;
+		other_half_x = 0x2E8u - camera_x;
+		OBJECT(other_half)->x = other_half_x;
+		door_y = 0x108u + camera_y;
+		OBJECT(object)->y = door_y;
+		other_half_y = 0xC8u + camera_y;
+		OBJECT(other_half)->y = other_half_y;
+		OBJECT(object)->z = 0xFFE0u;
+		OBJECT(other_half)->z = 0x20u;
+		OBJECT(object)->kind = 0x13u;
+		OBJECT(other_half)->kind = 0x13u;
+		OBJECT(object)->animation = 0x85u;
+		OBJECT(object)->attributes = 0x60u;
+		OBJECT(other_half)->attributes = 0x60u;
+		state = OBJECT(object)->state;
+		OBJECT(object)->state = state + 1u;
+	}
+	return other_half;
+}
+
+/* Keeps itself in 1852 and puts in its other half (list 1 type F4, which has no handler) in front of it,
+   both kind 13, closed (animation 85). */
+uint16_t boss_door_set_up_2pa(uint16_t object)
+{
+	uint32_t slot_found = 0;
+	uint16_t list = 0, other_half = 0;
+	uint8_t state = 0;
+	uint16_t door_x = 0, other_half_x = 0, door_y = 0, other_half_y = 0;
+
+	io_write16(stage_kept_object, object);
+	list = 1u;
+	vector_find_free_slot_2pa(&other_half, &list, &slot_found);
 	if (slot_found)
 	{
 		OBJECT(other_half)->type = -0xC;
@@ -149,7 +187,7 @@ uint16_t boss_door_open(uint16_t object, uint16_t half)
 }
 
 /* Stage 8's door: keeps itself in 1852 and puts in its other half in list 2, both kind 13, closed. */
-uint16_t boss_door_stage_8_set_up(uint16_t object)
+uint16_t boss_door_stage_8_set_up_4p(uint16_t object)
 {
 	uint32_t slot_found = 0;
 	uint8_t list = 0;
@@ -159,7 +197,43 @@ uint16_t boss_door_stage_8_set_up(uint16_t object)
 
 	io_write16(stage_kept_object, object);
 	list = 2u;
-	vector_find_free_slot(list, &other_half, &slot_found);
+	vector_find_free_slot_4p(list, &other_half, &slot_found);
+	if (slot_found)
+	{
+		OBJECT(object)->boss_door.other_half = other_half;
+		OBJECT(object)->flags = 0x80u;
+		door_x = 0x330u - camera_x;
+		OBJECT(object)->x = door_x;
+		other_half_x = 0x328u - camera_x;
+		OBJECT(other_half)->x = other_half_x;
+		door_y = 0xD0u + camera_y;
+		OBJECT(object)->y = door_y;
+		other_half_y = 0x90u + camera_y;
+		OBJECT(other_half)->y = other_half_y;
+		OBJECT(object)->z = 0xFFE0u;
+		OBJECT(other_half)->z = 0x20u;
+		OBJECT(object)->kind = 0x13u;
+		OBJECT(other_half)->kind = 0x13u;
+		OBJECT(object)->animation = 0x85u;
+		OBJECT(object)->attributes = 0x20u;
+		OBJECT(other_half)->attributes = 0x20u;
+		state = OBJECT(object)->state;
+		OBJECT(object)->state = state + 1u;
+	}
+	return other_half;
+}
+
+/* Stage 8's door: keeps itself in 1852 and puts in its other half in list 2, both kind 13, closed. */
+uint16_t boss_door_stage_8_set_up_2pa(uint16_t object)
+{
+	uint32_t slot_found = 0;
+	uint16_t list = 0, other_half = 0;
+	uint8_t state = 0;
+	uint16_t door_x = 0, other_half_x = 0, door_y = 0, other_half_y = 0;
+
+	io_write16(stage_kept_object, object);
+	list = 2u;
+	vector_find_free_slot_2pa(&other_half, &list, &slot_found);
 	if (slot_found)
 	{
 		OBJECT(object)->boss_door.other_half = other_half;

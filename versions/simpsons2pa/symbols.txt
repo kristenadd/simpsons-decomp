@@ -1,0 +1,13 @@
+# The Simpsons (2 Players Asia, MAME's simpsons2pa): the version's own symbols. tools/match_version.py --from simpsons2p
+# carries the 2 players World version's symbols over to this version's places (build/versions/simpsons2pa/symbols.txt)
+# and adds these lines after them. Only the fixed program's chip (15c) differs from the World version's, its code moved
+# by 2 bytes, and the sound program is the base's (072-e03): it takes sound_symbols.txt as it is (game_profile.py).
+
+# unused routines the carry placed in the wrong code (the analysis does not reach them, so its instructions there were
+# paired with others'): their banks' chip is the World version's, so they are where it has them
+drop unused_stage_8_end_blink
+025365  func  unused_stage_8_end_blink
+comment unused_stage_8_end_blink Unused: would blink an object by the frame and play a sound (4500) every 32 frames.
+drop unused_obstacle_idle
+02E1F0  func  unused_obstacle_idle
+comment unused_obstacle_idle Unused: does nothing.

@@ -3,7 +3,7 @@
  *    Description: the nearest player, the direction and distance to it, the attack ranges, the random number
  *    Version:     0.1.0
  *    Created:     06-11-2026
- *    Modified:    11-11-2026
+ *    Modified:    30-12-2026
  *    Author:      Sebastian Toyos
  *
  *    The Simpsons (arcade, Konami 1991): the game's 053248 program decompiled into C by
@@ -82,7 +82,7 @@ uint16_t enemy_random(uint8_t d)
 
 /* Measures the enemy's distance to its target in x and in depth, the direction to it in eighths of a
    turn, and whether it stands close behind a target that faces away. */
-void enemy_look_at_target(uint16_t object, uint16_t target)
+void enemy_look_at_target_4p(uint16_t object, uint16_t target)
 {
 	uint8_t distance_high = 0, distance_low = 0;
 	uint8_t target_direction = 0, target_direction_2 = 0, target_direction_3 = 0, attributes = 0;
@@ -172,6 +172,98 @@ void enemy_look_at_target(uint16_t object, uint16_t target)
 	OBJECT(object)->enemy.not_behind_target = 0x80u;
 }
 
+/* Measures the enemy's distance to its target in x and in depth, the direction to it in eighths of a
+   turn, and whether it stands close behind a target that faces away. */
+void enemy_look_at_target_2pa(uint16_t object, uint16_t target)
+{
+	uint8_t distance_high = 0, distance_low = 0;
+	uint8_t target_direction = 0, target_direction_2 = 0, target_direction_3 = 0, attributes = 0;
+	uint16_t target_x = 0, enemy_x = 0, dx = 0, x_distance = 0, target_y = 0, enemy_y = 0, dy = 0, y_distance = 0, target_dx = 0, target_dy = 0, target_dx_2 = 0, target_dy_2 = 0, target_dy_3 = 0, target_dx_3 = 0;
+
+	target_left_bit = 0u;
+	OBJECT(object)->target_direction = 0u;
+	target_x = OBJECT(target)->x;
+	enemy_x = OBJECT(object)->x;
+	dx = target_x - enemy_x;
+	distance_low = (uint8_t)dx;
+	distance_high = (uint8_t)(dx >> 8);
+	if ((int16_t)dx >= 0)
+		OBJECT(object)->target_dx = ((uint32_t)distance_high << 8) | (distance_low & 0xFFu);
+	else
+	{
+		x_distance = 0u - (((uint32_t)distance_high << 8) | (distance_low & 0xFFu));
+		OBJECT(object)->target_dx = x_distance;
+		OBJECT(object)->target_direction = 0x40u;
+		target_left_bit = 0x40u;
+	}
+	target_y = OBJECT(target)->y;
+	enemy_y = OBJECT(object)->y;
+	dy = target_y - enemy_y;
+	distance_low = (uint8_t)dy;
+	distance_high = (uint8_t)(dy >> 8);
+	if ((int16_t)dy >= 0)
+		OBJECT(object)->target_dy = ((uint32_t)distance_high << 8) | (distance_low & 0xFFu);
+	else
+	{
+		y_distance = 0u - (((uint32_t)distance_high << 8) | (distance_low & 0xFFu));
+		OBJECT(object)->target_dy = y_distance;
+		target_direction = OBJECT(object)->target_direction;
+		OBJECT(object)->target_direction = target_direction ^ 0xC0u;
+	}
+	target_direction_2 = OBJECT(object)->target_direction;
+	if ((target_direction_2 & 0x40u) != 0u)
+	{
+		target_dx = OBJECT(object)->target_dx;
+		target_dy = OBJECT(object)->target_dy;
+		if (target_dy <= target_dx)
+		{
+			target_direction_3 = OBJECT(object)->target_direction;
+			OBJECT(object)->target_direction = target_direction_3 | 0x20u;
+		}
+	}
+	else
+	{
+		target_dx_2 = OBJECT(object)->target_dx;
+		target_dy_2 = OBJECT(object)->target_dy;
+		if (target_dx_2 < target_dy_2)
+		{
+			target_direction_3 = OBJECT(object)->target_direction;
+			OBJECT(object)->target_direction = target_direction_3 | 0x20u;
+			attributes = OBJECT(target)->attributes;
+			if ((int8_t)((uint32_t)(target_left_bit ^ attributes) << 1) >= 0)
+			{
+				target_dy_3 = OBJECT(object)->target_dy;
+				if (target_dy_3 < 8u)
+				{
+					target_dx_3 = OBJECT(object)->target_dx;
+					if (target_dx_3 < 0x40u)
+					{
+						OBJECT(object)->enemy.not_behind_target = 0u;
+						return;
+					}
+				}
+			}
+			sub_07D030(object);
+			return;
+		}
+	}
+	attributes = OBJECT(target)->attributes;
+	if ((int8_t)((uint32_t)(target_left_bit ^ attributes) << 1) >= 0)
+	{
+		target_dy_3 = OBJECT(object)->target_dy;
+		if (target_dy_3 < 8u)
+		{
+			target_dx_3 = OBJECT(object)->target_dx;
+			if (target_dx_3 < 0x40u)
+			{
+				OBJECT(object)->enemy.not_behind_target = 0u;
+				return;
+			}
+		}
+	}
+	sub_07D030(object);
+}
+
 /* Finds the first of its behaviour's 4 attack ranges its target is in (within the range's depth and
    between its least and most x distance): carry set, with the range's chance to attack. */
 void enemy_find_attack_range(uint16_t object, uint16_t *p_range, uint16_t *p_chance, uint32_t *p_in_range)
@@ -240,4 +332,9 @@ void enemy_find_attack_range(uint16_t object, uint16_t *p_range, uint16_t *p_cha
 	*p_range = range;
 	*p_chance = chance;
 	*p_in_range = in_range;
+}
+
+void sub_07D030(uint16_t object)
+{
+	OBJECT(object)->per_kind_32 = 0x80u;
 }

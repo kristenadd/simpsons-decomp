@@ -3,7 +3,7 @@
  *    Description: the drum routines: a music note's low nibble on a channel with a drum kit (+12) runs one
  *    Version:     0.1.0
  *    Created:     06-11-2026
- *    Modified:    11-11-2026
+ *    Modified:    30-12-2026
  *    Author:      Sebastian Toyos
  *
  *    The Simpsons (arcade, Konami 1991): the Z80 sound program decompiled into C by

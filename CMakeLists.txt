@@ -26,10 +26,9 @@ endif()
 # The game's executables nest their calls as the program's do (a jump to another function is a call that returns,
 # and the translated code's locals are many): their main thread gets a stack of 64 MB, which on Windows the
 # executable sets at link time: /STACK for MSVC and clang-cl, through the compiler's driver for Clang aimed at MSVC's
-# runtime, --stack for MinGW's GCC and Clang (ld, lld). On Linux and macOS the main thread's stack is the system's,
-# not the executable's: the limit the game is started under (`ulimit -s`, 8 MB by default on most systems; macOS's
-# linker can also write one into the executable, -stack_size), and nothing here asks for one. The game has been run
-# with 64 MB only.
+# runtime, --stack for MinGW's GCC and Clang (ld, lld); on macOS too (-stack_size). On Linux the main thread's stack
+# is the system's, not the executable's: the limit the game is started under (`ulimit -s`, 8 MB by default on most
+# systems), and nothing here asks for one. All the scenarios run within 8 MB on macOS.
 function(simpsons_game_stack target)
 	if(MSVC)
 		target_link_options(${target} PRIVATE /STACK:67108864)
@@ -37,6 +36,8 @@ function(simpsons_game_stack target)
 		target_link_options(${target} PRIVATE LINKER:/STACK:67108864)
 	elseif(WIN32)
 		target_link_options(${target} PRIVATE LINKER:--stack,67108864)
+	elseif(APPLE)
+		target_link_options(${target} PRIVATE LINKER:-stack_size,0x4000000)
 	endif()
 endfunction()
 
@@ -75,10 +76,23 @@ target_link_libraries(simpsons_assets PUBLIC simpsons_runtime simpsons_inflate)
 
 # The game's own sound board: the Z80 sound program decompiled to C (src/sound/, tools/decompile_sound.py) on its
 # timing model and the board's chips (runtime/src/sound_cpu.c, sound_board.c, simpsons/sound_board.h): the samples and
-# the RAM MAME's board makes under the same timing model (kref --sound-timing --sound-board-check)
-file(GLOB SIMPSONS_SOUND_PROGRAM CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/sound/*.c)
+# the RAM MAME's board makes under the same timing model (kref --sound-timing --sound-board-check). SIMPSONS_SOUND_DIR
+# picks another copy (a version's: tools/decompile_sound.py --set SET writes build/versions/SET/src/sound)
+set(SIMPSONS_SOUND_DIR ${CMAKE_SOURCE_DIR}/src/sound CACHE PATH "The sound program's C (tools/decompile_sound.py)")
+file(GLOB SIMPSONS_SOUND_PROGRAM CONFIGURE_DEPENDS ${SIMPSONS_SOUND_DIR}/*.c)
 add_library(simpsons_sound STATIC runtime/src/sound_cpu.c runtime/src/sound_board.c ${SIMPSONS_SOUND_PROGRAM})
-target_include_directories(simpsons_sound PUBLIC runtime/include PRIVATE runtime/src src/sound)
+# (the C of the versions in one, tools/merge_versions.py's, here and in the game's program: each version's tables)
+set(SIMPSONS_DECOMPILED_DIR ${CMAKE_SOURCE_DIR}/src CACHE PATH "The game's C (tools/merge_versions.py)")
+# (src/, the versions in one, has versions.c; a version's own tree, build/versions/SET/src, has not)
+if(EXISTS ${SIMPSONS_DECOMPILED_DIR}/versions.c)
+	set(SIMPSONS_GAME_VERSIONS ON)
+else()
+	set(SIMPSONS_GAME_VERSIONS OFF)
+endif()
+if(SIMPSONS_GAME_VERSIONS)
+	target_compile_definitions(simpsons_sound PUBLIC GAME_VERSIONS)
+endif()
+target_include_directories(simpsons_sound PUBLIC runtime/include PRIVATE runtime/src ${SIMPSONS_SOUND_DIR})
 target_link_libraries(simpsons_sound PUBLIC simpsons_sound_chips simpsons_runtime)
 if(MSVC)
 	target_compile_options(simpsons_sound PRIVATE /wd4102 /wd4244)
@@ -109,7 +123,6 @@ endif()
 # reads by name from the assets), the board's code in place of the boot's ROM sum (runtime/src/board_game.c), the
 # game's own video and sound board, from its assets (runtime/src/game.c). simpsons_game_headless runs it with no
 # screen or sound (check_scenarios.py compares it with kref), simpsons in a window. It opens no ROM
-set(SIMPSONS_DECOMPILED_DIR ${CMAKE_SOURCE_DIR}/src CACHE PATH "The game's C (tools/decompile.py)")
 file(GLOB_RECURSE SIMPSONS_DECOMPILED CONFIGURE_DEPENDS ${SIMPSONS_DECOMPILED_DIR}/*.c)
 list(FILTER SIMPSONS_DECOMPILED EXCLUDE REGEX "/sound/[^/]*\\.c$")    # (the sound program's: simpsons_sound)
 if(SIMPSONS_DECOMPILED)
@@ -117,6 +130,10 @@ if(SIMPSONS_DECOMPILED)
 		runtime/src/board_game.c ${SIMPSONS_DECOMPILED})
 	target_include_directories(simpsons_game_program PUBLIC runtime/include PRIVATE ${SIMPSONS_DECOMPILED_DIR})
 	target_link_libraries(simpsons_game_program PUBLIC simpsons_runtime)
+	# (the C of the versions in one: the tables of each version, picked when the game runs)
+	if(SIMPSONS_GAME_VERSIONS)
+		target_compile_definitions(simpsons_game_program PUBLIC GAME_VERSIONS)
+	endif()
 	if(MSVC)
 		target_compile_options(simpsons_game_program PRIVATE /bigobj /wd4244 /wd4146 /wd4102)
 	else()

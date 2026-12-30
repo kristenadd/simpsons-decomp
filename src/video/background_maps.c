@@ -3,7 +3,7 @@
  *    Description: the tile layers' maps: the edges drawn as they scroll, whole layers, the floor map, tile pictures, the tile banks
  *    Version:     0.1.0
  *    Created:     06-11-2026
- *    Modified:    11-11-2026
+ *    Modified:    30-12-2026
  *    Author:      Sebastian Toyos
  *
  *    The Simpsons (arcade, Konami 1991): the game's 053248 program decompiled into C by
@@ -131,13 +131,23 @@ void draw_scrolled_layer_edges(void)
 }
 
 /* Fills the floor map's column at the floor layer's scroll x from its map's blocks. */
-void draw_floor_map_column(void)
+void draw_floor_map_column_4p(void)
 {
 	uint16_t ignored16 = 0, layer_and_block_column = 0, map_cell = 0;
 
 	layer_and_block_column = (uint32_t)camera_main_layer << 8;
-	find_layer_column(&map_cell, &ignored16, &layer_and_block_column);
+	find_layer_column_4p(&map_cell, &ignored16, &layer_and_block_column);
 	leftover_y = map_cell;
+	fill_floor_map_column((uint8_t)layer_and_block_column);
+}
+
+/* Fills the floor map's column at the floor layer's scroll x from its map's blocks. */
+void draw_floor_map_column_2pa(void)
+{
+	uint16_t ignored16 = 0, layer_and_block_column = 0;
+
+	layer_and_block_column = (uint32_t)camera_main_layer << 8;
+	find_layer_column_2pa(&ignored16, &layer_and_block_column);
 	fill_floor_map_column((uint8_t)layer_and_block_column);
 }
 
@@ -152,24 +162,44 @@ void draw_floor_map_row(void)
 }
 
 /* Draws layer A's column of tiles at its scroll x from its map. */
-void draw_layer_a_column(void)
+void draw_layer_a_column_4p(void)
 {
 	uint16_t layer_and_block_column = 0, map_cell = 0, tile_place = 0;
 
 	layer_and_block_column = 0u;
-	find_layer_column(&map_cell, &tile_place, &layer_and_block_column);
+	find_layer_column_4p(&map_cell, &tile_place, &layer_and_block_column);
+	leftover_y = map_cell;
+	draw_map_column(tile_place, (uint8_t)layer_and_block_column);
+}
+
+/* Draws layer A's column of tiles at its scroll x from its map. */
+void draw_layer_a_column_2pa(void)
+{
+	uint16_t layer_and_block_column = 0, tile_place = 0;
+
+	layer_and_block_column = 0u;
+	find_layer_column_2pa(&tile_place, &layer_and_block_column);
+	draw_map_column(tile_place, (uint8_t)layer_and_block_column);
+}
+
+/* Draws layer B's column of tiles at its scroll x from its map. */
+void draw_layer_b_column_4p(void)
+{
+	uint16_t layer_and_block_column = 0, map_cell = 0, tile_place = 0;
+
+	layer_and_block_column = 0x100u;
+	find_layer_column_4p(&map_cell, &tile_place, &layer_and_block_column);
 	leftover_y = map_cell;
 	draw_map_column(tile_place, (uint8_t)layer_and_block_column);
 }
 
 /* Draws layer B's column of tiles at its scroll x from its map. */
-void draw_layer_b_column(void)
+void draw_layer_b_column_2pa(void)
 {
-	uint16_t layer_and_block_column = 0, map_cell = 0, tile_place = 0;
+	uint16_t layer_and_block_column = 0, tile_place = 0;
 
 	layer_and_block_column = 0x100u;
-	find_layer_column(&map_cell, &tile_place, &layer_and_block_column);
-	leftover_y = map_cell;
+	find_layer_column_2pa(&tile_place, &layer_and_block_column);
 	draw_map_column(tile_place, (uint8_t)layer_and_block_column);
 }
 
@@ -195,7 +225,7 @@ void draw_layer_b_row(void)
 
 /* Draws a number of columns of a tile layer (0 A, 1 B) from its scroll x on, 8 pixels apart (38 for the
    whole screen), then puts its x offset back to 0 and the bank as it was. */
-void draw_layer_columns(uint16_t layer_and_columns, uint16_t *p_layer_map, uint16_t *p_tile_place)
+void draw_layer_columns_4p(uint16_t layer_and_columns, uint16_t *p_layer_map, uint16_t *p_tile_place)
 {
 	uint8_t layer = 0;
 	uint16_t layer_and_block_column = 0, layer_map = 0, map_cell = 0, tile_place = 0;
@@ -213,20 +243,59 @@ void draw_layer_columns(uint16_t layer_and_columns, uint16_t *p_layer_map, uint1
 		saved_layer_map_high = layer_map >> 8;
 		saved_layer_map_low = (uint8_t)layer_map;
 		layer_and_block_column = (uint32_t)kept_layer << 8;
-		find_layer_column(&map_cell, &tile_place, &layer_and_block_column);
+		find_layer_column_4p(&map_cell, &tile_place, &layer_and_block_column);
 		leftover_y = map_cell;
 		tile_place = draw_map_column(tile_place, (uint8_t)layer_and_block_column);
 		layer_map = ((uint32_t)saved_layer_map_high << 8) | saved_layer_map_low;
 		offset_x = LAYER_MAP(layer_map)->offset_x;
-		layer_offset_x = mem_read16(offset_x);
+		layer_offset_x = MAP_OFFSET(offset_x)->value;
 		next_offset_x = layer_offset_x + 8u;
 		offset_x_2 = LAYER_MAP(layer_map)->offset_x;
-		mem_write16(offset_x_2, next_offset_x);
+		MAP_OFFSET(offset_x_2)->value = next_offset_x;
 		columns_left_before = columns_to_go;
 		columns_to_go = columns_left_before - 1u;
 	} while (columns_left_before != 1u);
 	offset_x_3 = LAYER_MAP(layer_map)->offset_x;
-	mem_write16(offset_x_3, 0u);
+	MAP_OFFSET(offset_x_3)->value = 0u;
+	window_bank = saved_window_bank;
+	set_lines(window_bank);
+	*p_layer_map = layer_map;
+	*p_tile_place = tile_place;
+}
+
+/* Draws a number of columns of a tile layer (0 A, 1 B) from its scroll x on, 8 pixels apart (38 for the
+   whole screen), then puts its x offset back to 0 and the bank as it was. */
+void draw_layer_columns_2pa(uint16_t layer_and_columns, uint16_t *p_layer_map, uint16_t *p_tile_place)
+{
+	uint8_t layer = 0;
+	uint16_t layer_and_block_column = 0, layer_map = 0, tile_place = 0;
+	uint8_t columns_to_go = 0, kept_layer = 0, saved_window_bank = 0, saved_layer_map_low = 0, saved_layer_map_high = 0;
+	uint8_t columns_left_before = 0;
+	uint16_t offset_x = 0, layer_offset_x = 0, next_offset_x = 0, offset_x_2 = 0, offset_x_3 = 0;
+
+	layer = (uint8_t)(layer_and_columns >> 8);
+	columns_to_go = (uint8_t)layer_and_columns;
+	kept_layer = layer;
+	layer_map = layer_maps[layer & 0x7Fu];
+	saved_window_bank = window_bank;
+	do
+	{
+		saved_layer_map_high = layer_map >> 8;
+		saved_layer_map_low = (uint8_t)layer_map;
+		layer_and_block_column = (uint32_t)kept_layer << 8;
+		find_layer_column_2pa(&tile_place, &layer_and_block_column);
+		tile_place = draw_map_column(tile_place, (uint8_t)layer_and_block_column);
+		layer_map = ((uint32_t)saved_layer_map_high << 8) | saved_layer_map_low;
+		offset_x = LAYER_MAP(layer_map)->offset_x;
+		layer_offset_x = MAP_OFFSET(offset_x)->value;
+		next_offset_x = layer_offset_x + 8u;
+		offset_x_2 = LAYER_MAP(layer_map)->offset_x;
+		MAP_OFFSET(offset_x_2)->value = next_offset_x;
+		columns_left_before = columns_to_go;
+		columns_to_go = columns_left_before - 1u;
+	} while (columns_left_before != 1u);
+	offset_x_3 = LAYER_MAP(layer_map)->offset_x;
+	MAP_OFFSET(offset_x_3)->value = 0u;
 	window_bank = saved_window_bank;
 	set_lines(window_bank);
 	*p_layer_map = layer_map;
@@ -235,7 +304,7 @@ void draw_layer_columns(uint16_t layer_and_columns, uint16_t *p_layer_map, uint1
 
 /* Draws a number of columns of a tile layer from its scroll x on and fills the floor map's same columns
    from its map, then puts its x offset back to 0. */
-uint16_t draw_layer_columns_with_floor_map(uint16_t layer_and_columns)
+uint16_t draw_layer_columns_with_floor_map_4p(uint16_t layer_and_columns)
 {
 	uint8_t layer = 0;
 	uint16_t layer_and_block_column = 0, layer_map = 0, map_cell = 0, tile_place = 0, u = 0;
@@ -248,35 +317,80 @@ uint16_t draw_layer_columns_with_floor_map(uint16_t layer_and_columns)
 	kept_layer = layer;
 	layer_map = layer_maps[layer & 0x7Fu];
 	offset_x = LAYER_MAP(layer_map)->offset_x;
-	mem_write16(offset_x, 0u);
+	MAP_OFFSET(offset_x)->value = 0u;
 	offset_y = LAYER_MAP(layer_map)->offset_y;
-	mem_write16(offset_y, 0u);
+	MAP_OFFSET(offset_y)->value = 0u;
 	do
 	{
 		saved_layer_map_high = layer_map >> 8;
 		saved_layer_map_low = (uint8_t)layer_map;
 		layer_and_block_column = (uint32_t)kept_layer << 8;
-		find_layer_column(&map_cell, &tile_place, &layer_and_block_column);
+		find_layer_column_4p(&map_cell, &tile_place, &layer_and_block_column);
 		leftover_y = map_cell;
 		draw_map_column(tile_place, (uint8_t)layer_and_block_column);
 		layer_map = ((uint32_t)saved_layer_map_high << 8) | saved_layer_map_low;
 		saved_layer_map_high = layer_map >> 8;
 		saved_layer_map_low = (uint8_t)layer_map;
 		layer_and_block_column = (uint32_t)kept_layer << 8;
-		find_layer_column(&map_cell, &u, &layer_and_block_column);
+		find_layer_column_4p(&map_cell, &u, &layer_and_block_column);
 		leftover_y = map_cell;
 		fill_floor_map_column((uint8_t)layer_and_block_column);
 		layer_map = ((uint32_t)saved_layer_map_high << 8) | saved_layer_map_low;
 		layer_offset_x_at = LAYER_MAP(layer_map)->offset_x;
-		layer_offset_x = mem_read16(layer_offset_x_at);
+		layer_offset_x = MAP_OFFSET(layer_offset_x_at)->value;
 		next_offset_x = layer_offset_x + 8u;
 		layer_offset_x_to = LAYER_MAP(layer_map)->offset_x;
-		mem_write16(layer_offset_x_to, next_offset_x);
+		MAP_OFFSET(layer_offset_x_to)->value = next_offset_x;
 		columns_left_before = columns_to_go;
 		columns_to_go = columns_left_before - 1u;
 	} while (columns_left_before != 1u);
 	cleared_offset_x_at = LAYER_MAP(layer_map)->offset_x;
-	mem_write16(cleared_offset_x_at, 0u);
+	MAP_OFFSET(cleared_offset_x_at)->value = 0u;
+	return u;
+}
+
+/* Draws a number of columns of a tile layer from its scroll x on and fills the floor map's same columns
+   from its map, then puts its x offset back to 0. */
+uint16_t draw_layer_columns_with_floor_map_2pa(uint16_t layer_and_columns)
+{
+	uint8_t layer = 0;
+	uint16_t layer_and_block_column = 0, layer_map = 0, tile_place = 0, u = 0;
+	uint8_t columns_to_go = 0, kept_layer = 0, saved_layer_map_low = 0, saved_layer_map_high = 0;
+	uint8_t columns_left_before = 0;
+	uint16_t offset_x = 0, offset_y = 0, layer_offset_x_at = 0, layer_offset_x = 0, next_offset_x = 0, layer_offset_x_to = 0, cleared_offset_x_at = 0;
+
+	layer = (uint8_t)(layer_and_columns >> 8);
+	columns_to_go = (uint8_t)layer_and_columns;
+	kept_layer = layer;
+	layer_map = layer_maps[layer & 0x7Fu];
+	offset_x = LAYER_MAP(layer_map)->offset_x;
+	MAP_OFFSET(offset_x)->value = 0u;
+	offset_y = LAYER_MAP(layer_map)->offset_y;
+	MAP_OFFSET(offset_y)->value = 0u;
+	do
+	{
+		saved_layer_map_high = layer_map >> 8;
+		saved_layer_map_low = (uint8_t)layer_map;
+		layer_and_block_column = (uint32_t)kept_layer << 8;
+		find_layer_column_2pa(&tile_place, &layer_and_block_column);
+		draw_map_column(tile_place, (uint8_t)layer_and_block_column);
+		layer_map = ((uint32_t)saved_layer_map_high << 8) | saved_layer_map_low;
+		saved_layer_map_high = layer_map >> 8;
+		saved_layer_map_low = (uint8_t)layer_map;
+		layer_and_block_column = (uint32_t)kept_layer << 8;
+		find_layer_column_2pa(&u, &layer_and_block_column);
+		fill_floor_map_column((uint8_t)layer_and_block_column);
+		layer_map = ((uint32_t)saved_layer_map_high << 8) | saved_layer_map_low;
+		layer_offset_x_at = LAYER_MAP(layer_map)->offset_x;
+		layer_offset_x = MAP_OFFSET(layer_offset_x_at)->value;
+		next_offset_x = layer_offset_x + 8u;
+		layer_offset_x_to = LAYER_MAP(layer_map)->offset_x;
+		MAP_OFFSET(layer_offset_x_to)->value = next_offset_x;
+		columns_left_before = columns_to_go;
+		columns_to_go = columns_left_before - 1u;
+	} while (columns_left_before != 1u);
+	cleared_offset_x_at = LAYER_MAP(layer_map)->offset_x;
+	MAP_OFFSET(cleared_offset_x_at)->value = 0u;
 	return u;
 }
 
@@ -336,7 +450,7 @@ void draw_tile_picture(uint16_t picture_number)
 /* For a tile layer's column at its scroll x: its place in the tile RAM, the floor map's column, the
    map's cell at that x and the scroll y (the area's bank switched in and kept), and the tile's column in
    the block. */
-void find_layer_column(uint16_t *p_map_cell, uint16_t *p_tile_place, uint16_t *p_strip_and_block_column)
+void find_layer_column_4p(uint16_t *p_map_cell, uint16_t *p_tile_place, uint16_t *p_strip_and_block_column)
 {
 	uint16_t strip_and_block_column = (uint16_t)*p_strip_and_block_column;
 	uint32_t carry = 0;
@@ -351,22 +465,22 @@ void find_layer_column(uint16_t *p_map_cell, uint16_t *p_tile_place, uint16_t *p
 	layer_map = layer_maps[(int8_t)((uint8_t)((uint32_t)layer << 1)) / 2];
 	tile_place = LAYER_MAP(layer_map)->tiles;
 	scroll_x = LAYER_MAP(layer_map)->scroll_x;
-	tile_scroll_x = mem_read16(scroll_x);
+	tile_scroll_x = SCROLL_AXIS(scroll_x)->position;
 	offset_x = LAYER_MAP(layer_map)->offset_x;
-	tile_edge_x = tile_scroll_x + mem_read16(offset_x);
+	tile_edge_x = tile_scroll_x + MAP_OFFSET(offset_x)->value;
 	carry = (tile_edge_x >> 8) & 1u;
 	map_place_offset = ((uint8_t)(((uint8_t)tile_edge_x >> 1) | (carry << 7)) >> 1) >> 1;
 	scroll_y = LAYER_MAP(layer_map)->scroll_y;
-	tile_scroll_y = mem_read16(scroll_y);
+	tile_scroll_y = SCROLL_AXIS(scroll_y)->position;
 	b = (uint8_t)tile_scroll_y;
 	map_draw_scroll = ((uint32_t)(tile_scroll_y >> 8) << 8) | b;
 	row_offset = 0x40u * ((((b & 0xE0u) >> 1) >> 1) >> 1);
 	tile_offset = row_offset + map_place_offset;
 	tile_place += tile_offset;
 	scroll_x_2 = LAYER_MAP(layer_map)->scroll_x;
-	floor_scroll_x = mem_read16(scroll_x_2);
+	floor_scroll_x = SCROLL_AXIS(scroll_x_2)->position;
 	offset_x_2 = LAYER_MAP(layer_map)->offset_x;
-	floor_edge_x = floor_scroll_x + mem_read16(offset_x_2);
+	floor_edge_x = floor_scroll_x + MAP_OFFSET(offset_x_2)->value;
 	carry = (floor_edge_x >> 8) & 1u;
 	floor_map_place = floor_map_ADDRESS + (((uint8_t)(((uint8_t)floor_edge_x >> 1) | (carry << 7)) >> 1) >> 1);
 	maps = LAYER_MAP(layer_map)->maps;
@@ -386,9 +500,9 @@ void find_layer_column(uint16_t *p_map_cell, uint16_t *p_tile_place, uint16_t *p
 	window_bank = bank_2;
 	set_lines(window_bank);
 	scroll_x_3 = LAYER_MAP(layer_map)->scroll_x;
-	map_scroll_x = mem_read16(scroll_x_3);
+	map_scroll_x = SCROLL_AXIS(scroll_x_3)->position;
 	offset_x_3 = LAYER_MAP(layer_map)->offset_x;
-	map_edge_x = map_scroll_x + mem_read16(offset_x_3);
+	map_edge_x = map_scroll_x + MAP_OFFSET(offset_x_3)->value;
 	map_cell = mem_read16(SCENE_AREA(scene_area)->address + (int8_t)((uint32_t)(map_edge_x >> 8) << 1));
 	b = (((((uint8_t)map_edge_x >> 1) >> 1) >> 1) >> 1) & 0xEu;
 	map_place_offset = b;
@@ -396,24 +510,61 @@ void find_layer_column(uint16_t *p_map_cell, uint16_t *p_tile_place, uint16_t *p
 	strip_low = (uint8_t)map_cell;
 	map_column_cell = map_cell + b;
 	scroll_y_2 = LAYER_MAP(layer_map)->scroll_y;
-	map_scroll_y = mem_read16(scroll_y_2);
+	map_scroll_y = SCROLL_AXIS(scroll_y_2)->position;
 	edge_y_high = (uint8_t)(map_scroll_y >> 8);
 	b = (uint8_t)map_scroll_y;
 	map_draw_scroll = ((uint32_t)edge_y_high << 8) | b;
 	offset_y2 = LAYER_MAP(layer_map)->offset_y2;
-	map_edge_y = (((uint32_t)edge_y_high << 8) | b) + mem_read16(offset_y2);
+	map_edge_y = (((uint32_t)edge_y_high << 8) | b) + MAP_OFFSET(offset_y2)->value;
 	edge_y_high = (uint8_t)(map_edge_y >> 8);
 	carry = edge_y_high & 1u;
 	cell_offset = (((uint32_t)(uint8_t)((int8_t)edge_y_high >> 1) << 8) | ((((uint8_t)map_edge_y >> 1) | (carry << 7)) & 0xF0u)) + map_place_offset;
 	map_cell = (((uint32_t)strip_high << 8) | strip_low) + cell_offset;
 	scroll_x_4 = LAYER_MAP(layer_map)->scroll_x;
-	column_scroll_x = mem_read16(scroll_x_4);
+	column_scroll_x = SCROLL_AXIS(scroll_x_4)->position;
 	offset_x_4 = LAYER_MAP(layer_map)->offset_x;
-	column_edge_x = column_scroll_x + mem_read16(offset_x_4);
+	column_edge_x = column_scroll_x + MAP_OFFSET(offset_x_4)->value;
 	strip_and_block_column = ((uint32_t)(column_edge_x >> 8) << 8) | (((((uint8_t)column_edge_x >> 1) >> 1) >> 1) & 3u);
 	*p_map_cell = map_cell;
 	*p_tile_place = tile_place;
 	*p_strip_and_block_column = strip_and_block_column;
+}
+
+/* For a tile layer's column at its scroll x: its place in the tile RAM, the floor map's column, the
+   map's cell at that x and the scroll y (the area's bank switched in and kept), and the tile's column in
+   the block. */
+void find_layer_column_2pa(uint16_t *p_tile_place, uint16_t *p_d)
+{
+	uint16_t d = (uint16_t)*p_d;
+	uint32_t carry = 0;
+	uint8_t b = 0, layer = 0;
+	uint16_t d_2 = 0, layer_map = 0, tile_place = 0, y = 0;
+	uint16_t scroll_x = 0, tile_scroll_x = 0, offset_x = 0, tile_edge_x = 0, scroll_y = 0, tile_scroll_y = 0, row_offset = 0, tile_offset = 0, scroll_x_2 = 0, floor_scroll_x = 0;
+
+	layer = (uint8_t)(d >> 8);
+	map_layer = layer;
+	layer_map = layer_maps[(int8_t)((uint8_t)((uint32_t)layer << 1)) / 2];
+	tile_place = LAYER_MAP(layer_map)->tiles;
+	scroll_x = LAYER_MAP(layer_map)->scroll_x;
+	tile_scroll_x = SCROLL_AXIS(scroll_x)->position;
+	offset_x = LAYER_MAP(layer_map)->offset_x;
+	tile_edge_x = tile_scroll_x + MAP_OFFSET(offset_x)->value;
+	carry = (tile_edge_x >> 8) & 1u;
+	map_place_offset = ((uint8_t)(((uint8_t)tile_edge_x >> 1) | (carry << 7)) >> 1) >> 1;
+	scroll_y = LAYER_MAP(layer_map)->scroll_y;
+	tile_scroll_y = SCROLL_AXIS(scroll_y)->position;
+	b = (uint8_t)tile_scroll_y;
+	map_draw_scroll = ((uint32_t)(tile_scroll_y >> 8) << 8) | b;
+	row_offset = 0x40u * ((((b & 0xE0u) >> 1) >> 1) >> 1);
+	tile_offset = row_offset + map_place_offset;
+	tile_place += tile_offset;
+	y = floor_map_ADDRESS;
+	scroll_x_2 = LAYER_MAP(layer_map)->scroll_x;
+	floor_scroll_x = SCROLL_AXIS(scroll_x_2)->position;
+	d_2 = floor_scroll_x;
+	d_2 = sub_07C204(layer_map, y, d_2);
+	*p_tile_place = tile_place;
+	*p_d = d_2;
 }
 
 /* For a tile layer's row at its scroll y: its place in the tile RAM, the floor map's row, the map's cell
@@ -434,7 +585,7 @@ void find_layer_row(uint16_t *p_map_cell, uint16_t *p_tile_place, uint16_t *p_st
 	layer_map = layer_maps[(int8_t)((uint8_t)((uint32_t)layer << 1)) / 2];
 	tile_place = LAYER_MAP(layer_map)->tiles;
 	scroll_x = LAYER_MAP(layer_map)->scroll_x;
-	tile_scroll_x = mem_read16(scroll_x);
+	tile_scroll_x = SCROLL_AXIS(scroll_x)->position;
 	a = (uint8_t)(tile_scroll_x >> 8);
 	b = (uint8_t)tile_scroll_x;
 	map_draw_scroll = ((uint32_t)a << 8) | b;
@@ -442,7 +593,7 @@ void find_layer_row(uint16_t *p_map_cell, uint16_t *p_tile_place, uint16_t *p_st
 	map_place_offset = ((uint8_t)(((b & 0xE0u) >> 1) | (carry << 7)) >> 1) >> 1;
 	scroll_y = LAYER_MAP(layer_map)->scroll_y;
 	offset_y = LAYER_MAP(layer_map)->offset_y;
-	row_offset = 0x40u * ((((uint8_t)((uint8_t)mem_read16(scroll_y) + mem_read16(offset_y)) >> 1) >> 1) >> 1);
+	row_offset = 0x40u * ((((uint8_t)((uint8_t)SCROLL_AXIS(scroll_y)->position + MAP_OFFSET(offset_y)->value) >> 1) >> 1) >> 1);
 	tile_offset = row_offset + map_place_offset;
 	a = (uint8_t)(tile_offset >> 8);
 	b = (uint8_t)tile_offset;
@@ -466,7 +617,7 @@ void find_layer_row(uint16_t *p_map_cell, uint16_t *p_tile_place, uint16_t *p_st
 	set_lines(window_bank);
 	address = SCENE_AREA(scene_area)->address;
 	scroll_x_2 = LAYER_MAP(layer_map)->scroll_x;
-	map_scroll_x = mem_read16(scroll_x_2);
+	map_scroll_x = SCROLL_AXIS(scroll_x_2)->position;
 	a = (uint32_t)(map_scroll_x >> 8) << 1;
 	saved_layer_map_high = layer_map >> 8;
 	saved_layer_map_low = (uint8_t)layer_map;
@@ -481,21 +632,21 @@ void find_layer_row(uint16_t *p_map_cell, uint16_t *p_tile_place, uint16_t *p_st
 	map_cell = mem_read16(address + (int8_t)strip_word);
 	map_place_offset = ((((scroll_x_low >> 1) >> 1) >> 1) >> 1) & 0xEu;
 	scroll_y_2 = LAYER_MAP(layer_map)->scroll_y;
-	map_scroll_y = mem_read16(scroll_y_2);
+	map_scroll_y = SCROLL_AXIS(scroll_y_2)->position;
 	offset_y_2 = LAYER_MAP(layer_map)->offset_y;
-	map_view_y = map_scroll_y + mem_read16(offset_y_2);
+	map_view_y = map_scroll_y + MAP_OFFSET(offset_y_2)->value;
 	offset_y2 = LAYER_MAP(layer_map)->offset_y2;
-	map_edge_y = map_view_y + mem_read16(offset_y2);
+	map_edge_y = map_view_y + MAP_OFFSET(offset_y2)->value;
 	a = (uint8_t)(map_edge_y >> 8);
 	carry = a & 1u;
 	cell_offset = (((uint32_t)(uint8_t)((int8_t)a >> 1) << 8) | ((((uint8_t)map_edge_y >> 1) | (carry << 7)) & 0xF0u)) + map_place_offset;
 	map_cell += cell_offset;
 	scroll_y_3 = LAYER_MAP(layer_map)->scroll_y;
-	row_scroll_y = mem_read16(scroll_y_3);
+	row_scroll_y = SCROLL_AXIS(scroll_y_3)->position;
 	offset_y_3 = LAYER_MAP(layer_map)->offset_y;
-	row_view_y = row_scroll_y + mem_read16(offset_y_3);
+	row_view_y = row_scroll_y + MAP_OFFSET(offset_y_3)->value;
 	offset_y2_2 = LAYER_MAP(layer_map)->offset_y2;
-	row_edge_y = row_view_y + mem_read16(offset_y2_2);
+	row_edge_y = row_view_y + MAP_OFFSET(offset_y2_2)->value;
 	strip_and_block_row = ((uint32_t)(row_edge_y >> 8) << 8) | (((uint8_t)row_edge_y >> 1) & 0xCu);
 	*p_map_cell = map_cell;
 	*p_tile_place = tile_place;
@@ -516,7 +667,7 @@ uint16_t draw_block_column(uint16_t block, uint16_t tile_place, uint16_t block_c
 	tile_cell = block_at + 2u + (int8_t)(block_column >> 8);
 	do
 	{
-		tile = mem_read8(tile_cell);
+		tile = BLOCK_TILE(tile_cell);
 		mem_write8(tile_place - 0x2000u, colour);
 		mem_write8(tile_place, tile);
 		tile_cell += 4u;
@@ -543,7 +694,7 @@ uint16_t draw_block_row(uint16_t block, uint16_t tile_place, uint16_t block_row)
 	{
 		tile_at = tile_cell;
 		tile_cell = tile_at + 1u;
-		tile = mem_read8(tile_at);
+		tile = BLOCK_TILE(tile_at);
 		mem_write8(tile_place - 0x2000u, colour);
 		written_place = tile_place;
 		tile_place = written_place + 1u;
@@ -570,7 +721,7 @@ uint16_t copy_block_floor_column(uint16_t block, uint16_t floor_place, uint16_t 
 	block_cells_left = 4u;
 	do
 	{
-		mem_write8(floor_place, mem_read8(pattern_cell));
+		FLOOR_MAP_CELL(floor_place)->value = mem_read8(pattern_cell);
 		pattern_cell += 4u;
 		floor_place += 0x40u;
 		cells_left_before = block_cells_left;
@@ -598,7 +749,7 @@ uint16_t copy_block_floor_row(uint16_t block, uint16_t floor_place)
 		pattern_cell = pattern_at + 1u;
 		written_place = floor_place;
 		floor_place = written_place + 1u;
-		mem_write8(written_place, mem_read8(pattern_at));
+		FLOOR_MAP_CELL(written_place)->value = mem_read8(pattern_at);
 		cells_left_before = block_cells_left;
 		block_cells_left = cells_left_before - 1u;
 	} while (cells_left_before != 1u);
@@ -896,4 +1047,63 @@ void set_area_tile_banks(void)
 	io_write8(tile_chip_banks_0_1, LAYER_MODE(area_mode)->tile_banks_01);
 	tile_banks = LAYER_MODE(area_mode)->tile_banks_23;
 	io_write8(tile_chip_banks_2_3, tile_banks);
+}
+
+uint16_t sub_07C204(uint16_t x, uint16_t y, uint16_t d)
+{
+	uint32_t carry = 0;
+	uint8_t b = 0, edge_y_high = 0, scene_number = 0;
+	uint16_t area_lists = 0, map_cell = 0, strip_and_block_column = 0, y_2 = 0;
+	uint8_t strip_low = 0, strip_high = 0;
+	uint8_t scene_byte = 0, t4 = 0, t5 = 0;
+	uint16_t t1 = 0, floor_edge_x = 0, t2 = 0, t3 = 0, t6 = 0, map_scroll_x = 0, t7 = 0, map_edge_x = 0, t8 = 0, map_scroll_y = 0, t9 = 0, map_edge_y = 0, cell_offset = 0, t10 = 0, column_scroll_x = 0, t11 = 0, column_edge_x = 0;
+
+	t1 = mem_read16(x + 0xAu);
+	floor_edge_x = d + mem_read16(t1);
+	carry = (floor_edge_x >> 8) & 1u;
+	unk_48FA = y + (((uint8_t)(((uint8_t)floor_edge_x >> 1) | (carry << 7)) >> 1) >> 1);
+	t2 = mem_read16(x + 6u);
+	area_lists = t2;
+	scene_byte = map_scene;
+	scene_number = scene_byte;
+	if ((int8_t)scene_byte < 0)
+	{
+		t3 = mem_read16(x + 0x10u);
+		area_lists = t3;
+		scene_number &= 0x7Fu;
+	}
+	y_2 = mem_read16(area_lists + (int8_t)((uint32_t)scene_number << 1)) + (int8_t)(((uint32_t)map_area << 1) << 1);
+	t4 = io_read8(y_2 + 2u);
+	map_bank = t4;
+	t5 = io_read8(y_2 + 2u);
+	window_bank = t5;
+	set_lines(window_bank);
+	t6 = mem_read16(x + 2u);
+	map_scroll_x = mem_read16(t6);
+	t7 = mem_read16(x + 0xAu);
+	map_edge_x = map_scroll_x + mem_read16(t7);
+	map_cell = mem_read16(mem_read16(y_2) + (int8_t)((uint32_t)(map_edge_x >> 8) << 1));
+	b = (((((uint8_t)map_edge_x >> 1) >> 1) >> 1) >> 1) & 0xEu;
+	unk_48F0 = 0u;
+	unk_48F1 = (uint8_t)b;
+	strip_high = map_cell >> 8;
+	strip_low = (uint8_t)map_cell;
+	unk_48FC = map_cell + b;
+	t8 = mem_read16(x + 4u);
+	map_scroll_y = mem_read16(t8);
+	edge_y_high = (uint8_t)(map_scroll_y >> 8);
+	b = (uint8_t)map_scroll_y;
+	unk_48F8 = ((uint32_t)edge_y_high << 8) | b;
+	t9 = mem_read16(x + 0xEu);
+	map_edge_y = (((uint32_t)edge_y_high << 8) | b) + mem_read16(t9);
+	edge_y_high = (uint8_t)(map_edge_y >> 8);
+	carry = edge_y_high & 1u;
+	cell_offset = (((uint32_t)(uint8_t)((int8_t)edge_y_high >> 1) << 8) | ((((uint8_t)map_edge_y >> 1) | (carry << 7)) & 0xF0u)) + (((uint32_t)unk_48F0 << 8u) | unk_48F1);
+	leftover_y = (((uint32_t)strip_high << 8) | strip_low) + cell_offset;
+	t10 = mem_read16(x + 2u);
+	column_scroll_x = mem_read16(t10);
+	t11 = mem_read16(x + 0xAu);
+	column_edge_x = column_scroll_x + mem_read16(t11);
+	strip_and_block_column = ((uint32_t)(column_edge_x >> 8) << 8) | (((((uint8_t)column_edge_x >> 1) >> 1) >> 1) & 3u);
+	return strip_and_block_column;
 }

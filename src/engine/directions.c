@@ -3,7 +3,7 @@
  *    Description: speeds from a direction, the sine tables, the direction from one object to another
  *    Version:     0.1.0
  *    Created:     06-11-2026
- *    Modified:    11-11-2026
+ *    Modified:    30-12-2026
  *    Author:      Sebastian Toyos
  *
  *    The Simpsons (arcade, Konami 1991): the game's 053248 program decompiled into C by
@@ -13,7 +13,7 @@
 
 /* Sets the object's y and x speeds from a direction (in 256ths of a turn, 40 a quarter: 0 is +x, 40 +y)
    and a speed: the speed times the sine and the cosine, over 16. */
-void set_speeds_from_direction(uint16_t object, uint16_t heading)
+void set_speeds_from_direction_4p(uint16_t object, uint16_t heading)
 {
 	uint16_t quarter_wave = 0, x_speed = 0;
 	uint16_t saved_heading = 0;
@@ -24,6 +24,23 @@ void set_speeds_from_direction(uint16_t object, uint16_t heading)
 	x_speed = (saved_heading & 0xFFu) | ((uint32_t)(uint8_t)((saved_heading >> 8) + 0x40u) << 8);
 	x_speed = scaled_sine_from_table(quarter_wave, x_speed);
 	OBJECT(object)->x_speed = x_speed;
+}
+
+/* Sets the object's y and x speeds from a direction (in 256ths of a turn, 40 a quarter: 0 is +x, 40 +y)
+   and a speed: the speed times the sine and the cosine, over 16. */
+uint16_t set_speeds_from_direction_2pa(uint16_t object, uint16_t heading)
+{
+	uint16_t quarter_wave = 0, x_speed = 0;
+	uint16_t saved_heading = 0;
+
+	saved_heading = heading;
+	scaled_sine(&quarter_wave, &heading);
+	OBJECT(object)->y_speed = heading;
+	x_speed = (saved_heading & 0xFFu) | ((uint32_t)(uint8_t)((saved_heading >> 8) + 0x40u) << 8);
+	x_speed = scaled_sine_from_table(quarter_wave, x_speed);
+	OBJECT(object)->x_speed = x_speed;
+	heading = saved_heading;
+	return heading;
 }
 
 /* The sine of a direction (sines) times a factor, over 16, signed. */
@@ -50,7 +67,7 @@ uint16_t scaled_sine_from_table(uint16_t quarter_wave, uint16_t heading)
 	direction &= 0x7Fu;
 	if ((direction & 0x40u) != 0u)
 		direction = 0u - ((direction & 0x3Fu) - 0x40u);
-	sine = mem_read8(quarter_wave + (int8_t)direction);
+	sine = SINE(quarter_wave + (int8_t)direction);
 	if ((uint8_t)heading != 0u)
 	{
 		sine_product = (uint32_t)sine * (uint8_t)heading;
@@ -94,7 +111,7 @@ uint16_t walk_sine_from_table(uint16_t quarter_wave, uint16_t heading)
 	direction &= 0x7Fu;
 	if ((direction & 0x40u) != 0u)
 		direction = 0u - ((direction & 0x3Fu) - 0x40u);
-	sine_speed = (uint32_t)mem_read8(quarter_wave + (int8_t)direction) << 4;
+	sine_speed = (uint32_t)SINE(quarter_wave + (int8_t)direction) << 4;
 	speed_high = (uint8_t)(sine_speed >> 8);
 	speed_low = (uint8_t)sine_speed;
 	if ((int8_t)sine_direction < 0)
@@ -108,14 +125,14 @@ uint16_t walk_sine_from_table(uint16_t quarter_wave, uint16_t heading)
 }
 
 /* Sets the object's y and x speeds to walk in a direction (in 256ths of a turn) at the walking speed. */
-uint16_t set_walk_speeds_from_direction(uint16_t object, uint16_t u, uint16_t heading)
+uint16_t set_walk_speeds_from_direction(uint16_t object, uint16_t step_handlers, uint16_t heading)
 {
 	uint8_t speed_high = 0, speed_low = 0;
-	uint16_t across_heading = 0, quarter_wave = 0, u_2 = 0;
+	uint16_t across_heading = 0, quarter_wave = 0;
 	uint8_t saved_u_low = 0, saved_u_high = 0, heading_angle = 0;
 
-	saved_u_high = u >> 8;
-	saved_u_low = (uint8_t)u;
+	saved_u_high = step_handlers >> 8;
+	saved_u_low = (uint8_t)step_handlers;
 	heading_angle = heading >> 8;
 	walk_sine(&quarter_wave, &heading);
 	speed_high = (uint8_t)(heading >> 8);
@@ -126,8 +143,8 @@ uint16_t set_walk_speeds_from_direction(uint16_t object, uint16_t u, uint16_t he
 	speed_high = (uint8_t)(across_heading >> 8);
 	speed_low = (uint8_t)across_heading;
 	OBJECT(object)->x_speed = ((uint32_t)speed_high << 8) | speed_low;
-	u_2 = ((uint32_t)saved_u_high << 8) | saved_u_low;
-	return u_2;
+	step_handlers = ((uint32_t)saved_u_high << 8) | saved_u_low;
+	return step_handlers;
 }
 
 /* The direction from the object to a point beside the other one, a signed number of pixels away from it

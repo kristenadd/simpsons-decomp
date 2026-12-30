@@ -3,7 +3,7 @@
  *    Description: stage 7's two scripted scenes
  *    Version:     0.1.0
  *    Created:     06-11-2026
- *    Modified:    11-11-2026
+ *    Modified:    30-12-2026
  *    Author:      Sebastian Toyos
  *
  *    The Simpsons (arcade, Konami 1991): the game's 053248 program decompiled into C by
@@ -41,7 +41,7 @@ uint16_t stage_7_scene_set_up(void)
 }
 
 /* Stage 7's scene: waits for the scroll to reach them, then a sound (7A00). */
-void stage_7_scene_wait_scroll(void)
+void stage_7_scene_wait_scroll_4p(void)
 {
 	uint16_t command = 0;
 	uint8_t old_scene_state = 0;
@@ -49,7 +49,22 @@ void stage_7_scene_wait_scroll(void)
 	if ((int16_t)camera_x < 0x9B0)
 		return;
 	command = 0x7A00u;
-	vector_queue_sound(command);
+	vector_queue_sound_4p(command);
+	old_scene_state = io_read8(scene_state);
+	io_write8(scene_state, old_scene_state + 1u);
+}
+
+/* Stage 7's scene: waits for the scroll to reach them, then a sound (7A00). */
+void stage_7_scene_wait_scroll_2pj(void)
+{
+	uint32_t zero = 0, negative = 0, overflow = 0, carry = 0;
+	uint16_t command = 0;
+	uint8_t old_scene_state = 0;
+
+	if ((int16_t)camera_x < 0x9B0)
+		return;
+	command = 0x7A00u;
+	vector_queue_sound_2pj(command, &zero, &negative, &overflow, &carry);
 	old_scene_state = io_read8(scene_state);
 	io_write8(scene_state, old_scene_state + 1u);
 }
@@ -81,9 +96,9 @@ void stage_7_scene_wait_signal(void)
 
 /* Stage 7's scene: the view and the objects rise faster and faster, a row of tiles blanked as it goes;
    when the time is up, the scene's variables are cleared and it is over. */
-void stage_7_scene_lift(uint16_t *p_tile, uint16_t *p_u)
+void stage_7_scene_lift_4p(uint16_t *p_tile, uint16_t *p_controls_port)
 {
-	uint16_t u = (uint16_t)*p_u;
+	uint16_t controls_port = (uint16_t)*p_controls_port;
 	uint32_t carry = 0;
 	uint8_t tile_code = 0, tile_colour = 0;
 	uint16_t clear_from = 0, clear_to = 0, count = 0, object = 0, tile = 0;
@@ -105,7 +120,7 @@ void stage_7_scene_lift(uint16_t *p_tile, uint16_t *p_u)
 			clear_to++;
 			count--;
 		}
-		vector_clear_objects(&tile, &u);
+		vector_clear_objects_4p(&tile, &controls_port);
 		scene_running = 0u;
 	}
 	else
@@ -151,7 +166,82 @@ void stage_7_scene_lift(uint16_t *p_tile, uint16_t *p_u)
 		} while (columns_left != 1u);
 	}
 	*p_tile = tile;
-	*p_u = u;
+	*p_controls_port = controls_port;
+}
+
+/* Stage 7's scene: the view and the objects rise faster and faster, a row of tiles blanked as it goes;
+   when the time is up, the scene's variables are cleared and it is over. */
+void stage_7_scene_lift_2pa(uint16_t *p_tile, uint16_t *p_controls_port)
+{
+	uint16_t controls_port = (uint16_t)*p_controls_port;
+	uint32_t carry = 0;
+	uint8_t tile_code = 0, tile_colour = 0;
+	uint16_t clear_from = 0, clear_to = 0, count = 0, ignored16 = 0, object = 0, tile = 0;
+	uint8_t speed_high = 0, items_left = 0, columns_left = 0;
+	uint16_t lift_frames_left = 0, lift_speed = 0, new_lift_speed = 0, layer_b_y_low = 0, speed_added = 0, old_layer_b_y_low = 0, new_layer_b_y_low = 0, item_speed = 0, z = 0, row_offset = 0, tile_place = 0;
+
+	lift_frames_left = io_read16(scene_wait);
+	io_write16(scene_wait, lift_frames_left - 1u);
+	if (lift_frames_left == 1u)
+	{
+		clear_from = scene_state;
+		clear_to = scene_substate;
+		io_write8(scene_state, 0u);
+		count = 0x1Fu;
+		while (count != 0u)
+		{
+			mem_write8(clear_to, mem_read8(clear_from));
+			clear_from++;
+			clear_to++;
+			count--;
+		}
+		vector_clear_objects_2pa(&tile, &controls_port, &ignored16);
+		scene_running = 0u;
+	}
+	else
+	{
+		lift_speed = io_read16(scene_layer_b_speed);
+		new_lift_speed = lift_speed + 2u;
+		io_write16(scene_layer_b_speed, new_lift_speed);
+		layer_b_y_low = (((uint32_t)(layer_b_scroll_y & 0xFFu) << 8u) | layer_b_scroll_y_fraction);
+		speed_added = io_read16(scene_layer_b_speed);
+		old_layer_b_y_low = layer_b_y_low;
+		new_layer_b_y_low = old_layer_b_y_low + speed_added;
+		carry = (uint16_t)(old_layer_b_y_low + speed_added) < old_layer_b_y_low;
+		layer_b_scroll_y = (layer_b_scroll_y & 0xFF00u) | ((new_layer_b_y_low >> 8u) & 0xFFu);
+		layer_b_scroll_y_fraction = (uint8_t)new_layer_b_y_low;
+		speed_high = io_read8(scene_layer_b_speed);
+		layer_b_scroll_y = (layer_b_scroll_y & 0xFFu) | ((((uint16_t)(int8_t)speed_high >> 8) + (uint8_t)(layer_b_scroll_y >> 8u) + carry & 0xFFu) << 8u);
+		object = OBJECT_ADDRESS(8);
+		lift_items_left = 4u;
+		do
+		{
+			item_speed = io_read16(scene_layer_b_speed);
+			OBJECT(object)->z_speed = item_speed;
+			object += 0x60u;
+			items_left = lift_items_left;
+			lift_items_left = items_left - 1u;
+		} while (items_left != 1u);
+		z = OBJECT(OBJECT_ADDRESS(10))->z;
+		if ((int16_t)z >= 0x8F)
+			OBJECT(OBJECT_ADDRESS(10))->shadow_player = 1u;
+		row_offset = ((((((uint8_t)layer_b_scroll_y >> 1) >> 1) >> 1) + 0x1Cu) & 0x1Fu) * 0x40u;
+		tile = 0x3000u + row_offset;
+		lift_items_left = 0x40u;
+		tile_code = 0x10u;
+		tile_colour = 0u;
+		do
+		{
+			mem_write8(tile - 0x2000u, tile_colour);
+			tile_place = tile;
+			tile = tile_place + 1u;
+			mem_write8(tile_place, tile_code);
+			columns_left = lift_items_left;
+			lift_items_left = columns_left - 1u;
+		} while (columns_left != 1u);
+	}
+	*p_tile = tile;
+	*p_controls_port = controls_port;
 }
 
 /* Stage 7's scene, second track: waits for its signal from the stage. */
@@ -167,7 +257,7 @@ void stage_7_scene_wait_train(void)
 }
 
 /* Stage 7's scene, second track: puts a chain of six linked pairs of objects and plays a sound (8300). */
-void stage_7_scene_put_chain(uint16_t *p_last_link, uint16_t *p_new_object)
+void stage_7_scene_put_chain_4p(uint16_t *p_last_link, uint16_t *p_new_object)
 {
 	uint16_t command = 0, last_link = 0, link = 0, link_before = 0, new_object = 0, record_number = 0, upper_link = 0;
 	uint16_t saved_link = 0;
@@ -201,7 +291,50 @@ void stage_7_scene_put_chain(uint16_t *p_last_link, uint16_t *p_new_object)
 	first_link = io_read16(chain_lead_link);
 	OBJECT(last_link)->stage_7_link.next_link = first_link;
 	command = 0x8300u;
-	vector_queue_sound(command);
+	vector_queue_sound_4p(command);
+	old_scene_substate = io_read8(scene_substate);
+	io_write8(scene_substate, old_scene_substate + 1u);
+	*p_last_link = last_link;
+	*p_new_object = new_object;
+}
+
+/* Stage 7's scene, second track: puts a chain of six linked pairs of objects and plays a sound (8300). */
+void stage_7_scene_put_chain_2pj(uint16_t *p_last_link, uint16_t *p_new_object)
+{
+	uint32_t zero = 0, negative = 0, overflow = 0, carry = 0;
+	uint16_t command = 0, last_link = 0, link = 0, link_before = 0, new_object = 0, record_number = 0, upper_link = 0;
+	uint16_t saved_link = 0;
+	uint8_t links_left = 0, old_scene_substate = 0;
+	uint16_t first_link = 0;
+
+	io_write16(scene_shared_value, 0x808u);
+	new_object = stage_7_scene_new_object_4p();
+	io_write16(chain_lead_link, new_object);
+	io_write16(chain_end_link, new_object);
+	chain_last_link = new_object;
+	chain_links_left = 6u;
+	do
+	{
+		record_number = 0x2800u;
+		link = stage_7_scene_put_link(new_object, record_number);
+		saved_link = link;
+		link_before = chain_last_link;
+		OBJECT(link_before)->stage_7_link.next_link = link;
+		chain_last_link = link;
+		new_object = stage_7_scene_new_object_4p();
+		record_number = 0x2900u;
+		link = stage_7_scene_put_link(new_object, record_number);
+		upper_link = saved_link;
+		OBJECT(upper_link)->stage_7_link.pair = link;
+		new_object = stage_7_scene_new_object_4p();
+		last_link = saved_link;
+		links_left = chain_links_left;
+		chain_links_left = links_left - 1u;
+	} while (links_left != 1u);
+	first_link = io_read16(chain_lead_link);
+	OBJECT(last_link)->stage_7_link.next_link = first_link;
+	command = 0x8300u;
+	vector_queue_sound_2pj(command, &zero, &negative, &overflow, &carry);
 	old_scene_substate = io_read8(scene_substate);
 	io_write8(scene_substate, old_scene_substate + 1u);
 	*p_last_link = last_link;
@@ -313,27 +446,43 @@ uint16_t stage_7_scene_put_link(uint16_t new_object, uint16_t record_number)
 }
 
 /* Stage 7's scene: takes a free object from the first list, or else the second. */
-uint16_t stage_7_scene_new_object(void)
+uint16_t stage_7_scene_new_object_4p(void)
 {
 	uint32_t slot_found = 0;
 	uint8_t list_number = 0;
 	uint16_t free_slot = 0;
 
 	list_number = 0u;
-	vector_find_free_slot(list_number, &free_slot, &slot_found);
+	vector_find_free_slot_4p(list_number, &free_slot, &slot_found);
 	if (slot_found == 0u)
 	{
 		list_number = 1u;
-		vector_find_free_slot(list_number, &free_slot, &slot_found);
+		vector_find_free_slot_4p(list_number, &free_slot, &slot_found);
+	}
+	return free_slot;
+}
+
+/* Stage 7's scene: takes a free object from the first list, or else the second. */
+uint16_t stage_7_scene_new_object_2pa(void)
+{
+	uint32_t slot_found = 0;
+	uint16_t free_slot = 0, list_number = 0;
+
+	list_number = 0u;
+	vector_find_free_slot_2pa(&free_slot, &list_number, &slot_found);
+	if (slot_found == 0u)
+	{
+		list_number = 1u;
+		vector_find_free_slot_2pa(&free_slot, &list_number, &slot_found);
 	}
 	return free_slot;
 }
 
 /* Stage 7's closing scene: stops the sound, loads its colours and clears the screen. */
-void stage_7_end_set_up(uint16_t *p_x, uint16_t *p_u)
+void stage_7_end_set_up_4p(uint16_t *p_scene_steps, uint16_t *p_controls_port)
 {
-	uint16_t u = (uint16_t)*p_u;
-	uint16_t command = 0, ignored16 = 0, job = 0, request = 0, scroll_x = 0, scroll_y = 0, u_2 = 0, x = 0;
+	uint16_t controls_port = (uint16_t)*p_controls_port;
+	uint16_t command = 0, ignored16 = 0, job = 0, request = 0, scroll_x = 0, scroll_y = 0, u = 0, x = 0;
 	uint8_t old_scene_state = 0;
 
 	job = 0u;
@@ -344,25 +493,53 @@ void stage_7_end_set_up(uint16_t *p_x, uint16_t *p_u)
 	vector_queue_sound_always(command);
 	palette_request_kind = 1u;
 	request = 0xC8Cu;
-	vector_palette_request(u, request);
+	vector_palette_request(controls_port, request);
 	scroll_x = 0xFFF0u;
 	vector_set_scroll_x(scroll_x);
 	scroll_y = 0u;
 	vector_set_scroll_y(scroll_y);
-	vector_clear_objects(&ignored16, &u_2);
+	vector_clear_objects_4p(&ignored16, &u);
 	x = vector_clear_sprites();
 	old_scene_state = io_read8(scene_state);
 	io_write8(scene_state, old_scene_state + 1u);
-	*p_x = x;
-	*p_u = u_2;
+	*p_scene_steps = x;
+	*p_controls_port = u;
+}
+
+/* Stage 7's closing scene: stops the sound, loads its colours and clears the screen. */
+void stage_7_end_set_up_2pa(uint16_t *p_scene_steps, uint16_t *p_controls_port)
+{
+	uint16_t controls_port = (uint16_t)*p_controls_port;
+	uint16_t command = 0, ignored16 = 0, ignored16_2 = 0, job = 0, request = 0, scroll_x = 0, scroll_y = 0, u = 0, x = 0;
+	uint8_t old_scene_state = 0;
+
+	job = 0u;
+	vector_queue_job(job);
+	command = 0u;
+	vector_queue_sound_always_4p(command);
+	command = 0x7A00u;
+	vector_queue_sound_always_4p(command);
+	palette_request_kind = 1u;
+	request = 0xC8Cu;
+	vector_palette_request(controls_port, request);
+	scroll_x = 0xFFF0u;
+	vector_set_scroll_x(scroll_x);
+	scroll_y = 0u;
+	vector_set_scroll_y(scroll_y);
+	vector_clear_objects_2pa(&ignored16, &u, &ignored16_2);
+	x = vector_clear_sprites();
+	old_scene_state = io_read8(scene_state);
+	io_write8(scene_state, old_scene_state + 1u);
+	*p_scene_steps = x;
+	*p_controls_port = u;
 }
 
 /* Stage 7's closing scene: Channel 6's area 1 with its colours. */
-void stage_7_end_show(uint16_t *p_x, uint16_t *p_u)
+void stage_7_end_show(uint16_t *p_scene_steps, uint16_t *p_controls_port)
 {
-	uint16_t x = (uint16_t)*p_x;
-	uint16_t u = (uint16_t)*p_u;
-	uint16_t layer_and_columns = 0, request = 0, u_2 = 0, x_2 = 0;
+	uint16_t scene_steps = (uint16_t)*p_scene_steps;
+	uint16_t controls_port = (uint16_t)*p_controls_port;
+	uint16_t layer_and_columns = 0, request = 0, u = 0, x = 0;
 	uint8_t old_scene_state = 0;
 
 	if (layer_clear_pending != 0u)
@@ -373,16 +550,16 @@ void stage_7_end_show(uint16_t *p_x, uint16_t *p_u)
 	map_area = 1u;
 	vector_set_layer_modes();
 	layer_and_columns = 0x126u;
-	vector_draw_layer_strips(layer_and_columns, &x_2, &u_2);
+	vector_draw_layer_strips(layer_and_columns, &x, &u);
 	io_write8(colour_bases_back_sprites_fixed, 0x13u);
 	io_write8(colour_bases_layers_a_b, 0x2Cu);
 	palette_request_kind = 3u;
 	request = 0x7A53u;
-	u_2 = vector_palette_request(u_2, request);
+	u = vector_palette_request(u, request);
 	old_scene_state = io_read8(scene_state);
 	io_write8(scene_state, old_scene_state + 1u);
-	*p_x = x_2;
-	*p_u = u_2;
+	*p_scene_steps = x;
+	*p_controls_port = u;
 }
 
 /* Stage 7's closing scene: puts the kind-A4 object moving off and the players who played aboard it. */
@@ -495,9 +672,9 @@ uint16_t stage_7_end_take_off(void)
 }
 
 /* Stage 7's closing scene: the kind-A4 object slows down until it is in place (no scenario reaches it). */
-void stage_7_end_slow_down(uint16_t *p_x, uint16_t *p_u)
+void stage_7_end_slow_down(uint16_t *p_scene_steps, uint16_t *p_controls_port)
 {
-	uint16_t u = (uint16_t)*p_u;
+	uint16_t controls_port = (uint16_t)*p_controls_port;
 	uint16_t x = 0, z_speed = 0;
 	uint8_t old_scene_state = 0;
 	uint16_t z_speed_2 = 0;
@@ -514,16 +691,16 @@ void stage_7_end_slow_down(uint16_t *p_x, uint16_t *p_u)
 		io_write16(scene_wait, 0x100u);
 		old_scene_state = io_read8(scene_state);
 		io_write8(scene_state, old_scene_state + 1u);
-		stage_7_end_finish(&x, &u);
+		stage_7_end_finish(&x, &controls_port);
 	}
-	*p_x = x;
-	*p_u = u;
+	*p_scene_steps = x;
+	*p_controls_port = controls_port;
 }
 
 /* Stage 7's closing scene: after its time, it is over and the objects are cleared. */
-void stage_7_end_finish(uint16_t *p_x, uint16_t *p_u)
+void stage_7_end_finish_4p(uint16_t *p_scene_steps, uint16_t *p_controls_port)
 {
-	uint16_t u = (uint16_t)*p_u;
+	uint16_t controls_port = (uint16_t)*p_controls_port;
 	uint16_t x = 0;
 	uint16_t finish_wait = 0;
 
@@ -534,11 +711,32 @@ void stage_7_end_finish(uint16_t *p_x, uint16_t *p_u)
 		x = stage_7_end_zoom_riders();
 	else
 	{
-		vector_clear_objects(&x, &u);
+		vector_clear_objects_4p(&x, &controls_port);
 		scene_running = 0u;
 	}
-	*p_x = x;
-	*p_u = u;
+	*p_scene_steps = x;
+	*p_controls_port = controls_port;
+}
+
+/* Stage 7's closing scene: after its time, it is over and the objects are cleared. */
+void stage_7_end_finish_2pa(uint16_t *p_scene_steps, uint16_t *p_controls_port)
+{
+	uint16_t controls_port = (uint16_t)*p_controls_port;
+	uint16_t ignored16 = 0, x = 0;
+	uint16_t finish_wait = 0;
+
+	OBJECT(OBJECT_ADDRESS(8))->z_speed--;
+	finish_wait = io_read16(scene_wait);
+	io_write16(scene_wait, finish_wait - 1u);
+	if (finish_wait != 1u)
+		x = stage_7_end_zoom_riders();
+	else
+	{
+		vector_clear_objects_2pa(&x, &controls_port, &ignored16);
+		scene_running = 0u;
+	}
+	*p_scene_steps = x;
+	*p_controls_port = controls_port;
 }
 
 /* Stage 7's closing scene: the kind-A4 object and its riders drawn zoomed, the riders moving with it. */

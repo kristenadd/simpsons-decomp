@@ -1,0 +1,750 @@
+; fight.s: the arcade's memory for the translated code (translate/), and its stage 1 a frame at a time: the opening's crowd,
+; the play, the players' way out and the closing scene, then the lives, the continues and what the console has to show.
+; Included by main.s.
+; All of this runs on the cartridge's SA-1, with the arcade's RAM in the cartridge's (bank 40, where the data bank stays)
+; and the arcade's direct page in its own; what the console's CPU reads too is main.s's segment SHARED.
+; Each frame the pads and the camera are written into the arcade's RAM, its routines run in the arcade's order (stage_1.c's
+; phases), and where they left the objects is what main.s draws.
+;
+; The arcade's places: an object's x is the street's less the camera's plus 64; its y goes up, 368 less the street's
+; plus the camera's; the words high byte first. Its screen is 64 pixels wider: its camera is 32 to the left of this one's.
+
+ARCADE_PAGE = $0000             ; the arcade's direct page (48xx)
+.export ARCADE_PAGE : abs, TRAPPED, ENEMY_FRAME, ENEMY_FRAME_BANK, PALETTE_EFFECT
+.import enemies_update_far : far, objects_move_far : far, animate_far : far, FIXED_START : far, WINDOW_START : far
+.import players_update_far : far, collisions_far : far, second_sprites_far : far
+.import spawn_far : far, children_far : far, events_far : far, scenery_far : far, rank_far : far
+.import opening_far : far, over_far : far, exit_far : far, ending_story_far : far, ending_far : far
+OBJECTS = $4A40                 ; every list of the arcade's, 60 bytes an object: the 4 players, each with its second
+                                ; sprite, the 6 things thrown, the 8 enemies, the 10 of the scenery, the scenes' own
+HOMER = $4B00
+BART = $4BC0
+ENEMIES = $4F80
+SPAWNS = $7000                  ; the stage's list, where the window has code of the arcade's
+.assert SPAWNS + SPAWN_BYTES <= $75C0, error, "the stage's list is too long"
+PLAYER_VALUES = $49D0           ; 8 bytes a player: lives (a word), its vitality, whether it is in, its points (BCD)
+HOMER_VALUES = PLAYER_VALUES + 8
+BART_VALUES = PLAYER_VALUES + 16
+; the arcade's page: its phase of the stage (step_phase), and others of its variables
+PHASE = $04
+PLAYING = $50                   ; players_playing: 2 Homer, 4 Bart
+PLAYER_COUNT = $57
+SCENE_RUNNING = $72
+BOSS_ARRIVED = $7C
+STAGE_PART = $80
+PHASE_OPENING = 3
+PHASE_PLAY = 4
+PHASE_OVER = 5
+PHASE_EXIT = 6
+PHASE_ENDING = 7
+LIVES = 2                       ; a credit's, the arcade's default
+CREDITS = 3                     ; what the players have to continue with
+CONTINUE_SECONDS = 9
+; an arcade player's screen x that is the sides' of this screen (its camera's 32 and the 64)
+LEFT_SIDE = SIDE + 96
+RIGHT_SIDE = 256 - SIDE + 96
+
+.segment "SHARED"
+trapped_at:     .res 4          ; the arcade's place the code stopped at, if it met some that is not translated
+TRAPPED = trapped_at - ON_SA1
+stage_phase:    .res 2          ; the arcade's, for the console's camera and scenes; FF: the game is over
+camera_push:    .res 2          ; what the closing scene adds to the camera's y (8.8, up is more)
+stage_part:     .res 2          ; which of the stage's musics
+hang_kind:      .res 2          ; what hangs over the street: 0 nothing, 1 the boss's lights, 2 the balloon,
+hang_y:         .res 2          ; and how far down the screen its place is
+shutter_y:      .res 2          ; the bottom of the fire station's shutter on the street, or 0
+; Bart, then Homer, for the status bars
+seat_state:     .res 4          ; 0 plays, 2 may continue, 4 is out
+seat_seconds:   .res 4
+seat_vitality:  .res 4
+seat_lives:     .res 4
+seat_points:    .res 4          ; BCD
+seat_credits:   .res 2
+light_off:      .res 2          ; the light goes when the boss comes: 1 on the sky, 2 on the street
+sound_count:    .res 2          ; the arcade's sound commands of the frame,
+sound_commands: .res 16         ; high byte the command
+.segment "SA1RAM"
+ENEMY_FRAME:    .res 2          ; enemies.s: the frame the last object's animation shows
+arcade_x:       .res 2          ; the arcade's camera
+arcade_y:       .res 2
+ring_next:      .res 2          ; the next column of the street for the arcade's floor (4000: 64 columns of 32, by row)
+ENEMY_FRAME_BANK: .res 2        ; and its bank
+seat_frames:    .res 4
+PALETTE_EFFECT: .res 2          ; by_hand.s's palette_request: the last that is asked for
+sa1_work:       .res 2
+sa1_work_2:     .res 2
+frame_place:    .res 4
+slot_shown:     .res 2 * SLOTS      ; the frame each object is at, on the screen or not
+slot_shown_bank: .res 2 * SLOTS
+left_edge:      .res 2
+right_edge:     .res 2
+
+; the word of the accumulator to the arcade's: high byte first
+.macro ARCADE_WORD place
+    xba
+    sta place
+.endmacro
+
+.code
+start_fight:
+    .a16
+    .i16
+    ldx #.loword(FIXED_START)
+    ldy #$8000
+    lda #$7FFF
+    mvn #^FIXED_START, #$40
+    ldx #.loword(WINDOW_START)
+    ldy #$6000
+    lda #$1FFF
+    mvn #^WINDOW_START, #$40
+    ldx #.loword(spawn_list)
+    ldy #SPAWNS
+    lda #SPAWN_BYTES - 1
+    mvn #^spawn_list, #$40
+    ldx #.loword(arcade_ram)
+    ldy #$4000
+    lda #$1FFF
+    mvn #^arcade_ram, #$40
+    ldx #.loword(arcade_ram) + $0800
+    ldy #ARCADE_PAGE
+    lda #$00FF
+    mvn #^arcade_ram, #$00
+    ; the sprite records it has not: none. And nothing below, what the CPUs share with it
+    lda #$0000
+    sta f:$400000
+    ldx #$0000
+    ldy #$0001
+    lda #$3FFE
+    mvn #$40, #$40
+    ldx #.loword(arcade_spare_ram)
+    ldy #$3F00
+    lda #$00FF
+    mvn #^arcade_spare_ram, #$40
+    lda #START_CAMERA - 32
+    sta arcade_x
+    lda #START_HEIGHT
+    sta arcade_y
+    lda #.loword((SPAWNS >> 8) | (SPAWNS << 8))
+    sta <$73                    ; the stage's list, high byte first
+    lda a:$4900
+    sta a:$4902                 ; the sounds asked for before are not this stage's
+    lda #CREDITS
+    sta a:seat_credits - ON_SA1
+    ; the floor
+    lda #.loword((START_CAMERA - 32) / 8 - 4)
+    sta ring_next
+:   jsr ring_column
+    lda ring_next
+    cmp #(START_CAMERA - 32) / 8 + 60
+    bne :-
+    jsr show_state
+    jmp show_objects
+
+; a column of the street's floor into the arcade's ring
+ring_column:
+    lda ring_next
+    cmp #SCENE_COLUMNS
+    bcs @past
+    and #$003F
+    tay                         ; its place in the first row
+    lda ring_next
+    xba
+    lsr
+    lsr
+    lsr
+    tax                         ; its 32 bytes
+    BYTE_A
+    lda #32
+    sta a:sa1_work
+@row:
+    lda f:floor_map,x
+    sta $4000,y
+    inx
+    WORD_A
+    tya
+    clc
+    adc #64
+    tay
+    BYTE_A
+    dec a:sa1_work
+    bne @row
+    WORD_A
+@past:
+    inc ring_next
+    rts
+
+; a pad as the arcade's four bytes of a player's controls: now, last frame's, newly pressed, held
+.macro CONTROLS pad, place
+    lda a:sa1_pads - ON_SA1 + 2 * pad
+    jsr arcade_buttons
+    BYTE_A
+    xba
+    lda <place
+    sta <place + 1
+    xba
+    sta <place
+    eor <place + 1
+    and <place
+    sta <place + 2
+    lda <place
+    and <place + 1
+    sta <place + 3
+    WORD_A
+.endmacro
+
+update_fight:
+    .a16
+    .i16
+    CONTROLS 1, $44             ; Homer's: he is 2P here, as the balloon over his head says
+    CONTROLS 0, $48             ; Bart's
+    lda <$15                    ; the arcade's count of frames
+    xba
+    inc a
+    ARCADE_WORD {<$15}
+    ; its random number (next_random): five times it and 3711 more
+    lda <$57
+    xba
+    sta a:sa1_work
+    asl
+    asl
+    adc a:sa1_work
+    clc
+    adc #$3711
+    ARCADE_WORD {<$57}
+    jsr seats
+    lda <PLAYING
+    and #$0006
+    beq @nobody                 ; all stands still until one continues
+    BYTE_A
+    ldy #1
+    cmp #$06
+    bne :+
+    iny
+:   tya
+    sta <PLAYER_COUNT
+    lda <PHASE
+    cmp #PHASE_PLAY
+    beq play
+    jmp scenes
+    .a16
+@nobody:
+    jmp stands_still
+play:
+    .a8
+    jsl rank_far
+    jsl collisions_far
+    jsl spawn_far
+    jsl scenery_far
+    jsl enemies_update_far
+    jsl children_far
+    jsl events_far
+    jsl players_update_far
+    jsl second_sprites_far
+    lda <BOSS_ARRIVED
+    beq :+
+    stz <BOSS_ARRIVED
+    inc <STAGE_PART             ; its music
+:   WORD_A
+    jsr points
+moved:
+    .a16
+    ; the camera moves, and everything on the screen with it
+    lda a:arcade_x
+    ARCADE_WORD {<$AF}
+    lda a:sa1_camera_x - ON_SA1
+    sec
+    sbc #32
+    sta a:arcade_x
+    ARCADE_WORD {<$AC}
+    lda a:arcade_y
+    ARCADE_WORD {<$B5}
+    lda a:sa1_camera_y - ON_SA1
+    sta a:arcade_y
+    ARCADE_WORD {<$B2}
+    BYTE_A
+    jsl objects_move_far
+    WORD_A
+    lda <PHASE
+    and #$00FF
+    cmp #PHASE_PLAY
+    bne @free
+    ; the players within this narrower screen
+    ldx #HOMER
+    jsr keep_inside
+    ldx #BART
+    jsr keep_inside
+@free:
+    jsr show_objects
+    lda arcade_x
+    lsr
+    lsr
+    lsr
+    clc
+    adc #60
+    cmp ring_next
+    bcc :+
+    beq :+
+    jsr ring_column
+:
+stands_still:
+    jmp show_state
+
+; the phases before and after the play
+scenes:
+    .a8
+    cmp #PHASE_OPENING
+    bne @over
+    lda #$01
+    sta <SCENE_RUNNING
+    jsl children_far
+    jsl opening_far
+    lda <SCENE_RUNNING
+    bne :+
+    inc <PHASE
+:   jsl collisions_far
+    bra @moved
+@over:
+    cmp #PHASE_OVER
+    bne @exit
+    jsl over_far                ; (it goes on to the next)
+    bra @moved
+@exit:
+    cmp #PHASE_EXIT
+    bne @ending
+    jsl exit_far
+    bra @moved
+@ending:
+    cmp #PHASE_ENDING
+    bne @moved
+    jsl scenery_far
+    jsl children_far
+    jsl ending_story_far
+    lda #$01
+    sta <SCENE_RUNNING
+    jsl ending_far
+    lda <SCENE_RUNNING
+    bne :+
+    inc <PHASE                  ; the stage is done
+:   jsl collisions_far
+@moved:
+    WORD_A
+    jmp moved
+
+; the points of the enemies beaten (award_enemy_points): their byte 27 has who beat it and whether it counts
+points:
+    .a16
+    ldx #ENEMIES
+@enemy:
+    lda a:$0027,x
+    and #$00FF
+    bit #$0080
+    beq @next
+    bit #$0040
+    bne @next
+    lsr                         ; 30: the player, by 8 bytes
+    pha
+    and #$0018
+    tay
+    pla
+    bcc @counted
+    lda a:PLAYER_VALUES + 4,y
+    xba
+    sed
+    clc
+    adc #$0001
+    cld
+    xba
+    sta a:PLAYER_VALUES + 4,y
+@counted:
+    BYTE_A
+    stz a:$0027,x
+    WORD_A
+@next:
+    txa
+    clc
+    adc #$0060
+    tax
+    cpx #ENEMIES + 8 * $60
+    bcc @enemy
+    rts
+
+; the seats: a player whose lives are gone may continue with a credit, for some seconds or while the other plays
+seats:
+    .a16
+    ldy #$0000                  ; Bart
+    ldx #BART_VALUES
+    jsr seat
+    ldy #$0002                  ; Homer
+    ldx #HOMER_VALUES
+seat:
+    lda a:seat_state - ON_SA1,y
+    bne @out
+    ; does it still play? The arcade's object goes when its last life has
+    lda a:$0000,x
+    bne @done
+    phx
+    tyx
+    lda f:seat_objects,x
+    tax
+    lda a:$0000,x
+    plx
+    and #$00FF
+    bne @done
+    phx
+    tyx
+    lda f:seat_bits,x
+    plx
+    trb <PLAYING
+    lda #$0002
+    sta a:seat_state - ON_SA1,y
+    lda #CONTINUE_SECONDS
+    sta a:seat_seconds - ON_SA1,y
+    lda #60
+    sta a:seat_frames,y
+@done:
+    rts
+@out:
+    lda <PHASE
+    and #$00FF
+    cmp #PHASE_PLAY
+    bne @wait
+    lda a:seat_credits - ON_SA1
+    beq @wait
+    phx
+    tyx
+    lda f:$400000 + sa1_pads - ON_SA1,x
+    plx
+    and #$1000                  ; start
+    beq @wait
+    ; in again, with a credit's lives
+    dec a:seat_credits - ON_SA1
+    lda #LIVES << 8
+    sta a:$0000,x
+    stz a:$0002,x               ; not in yet: the arcade puts it in
+    stz a:$0004,x               ; and no points
+    phx
+    tyx
+    lda f:seat_bits,x
+    plx
+    tsb <PLAYING
+    lda #$0000
+    sta a:seat_state - ON_SA1,y
+    rts
+@wait:
+    lda a:seat_state - ON_SA1,y
+    cmp #$0002
+    bne @done
+    lda a:seat_frames,y
+    dec a
+    sta a:seat_frames,y
+    bne @done
+    lda #60
+    sta a:seat_frames,y
+    lda a:seat_seconds - ON_SA1,y
+    dec a
+    sta a:seat_seconds - ON_SA1,y
+    bpl @done
+    lda #$0004
+    sta a:seat_state - ON_SA1,y
+    ; the other one's too: the game is over
+    lda a:seat_state - ON_SA1
+    and a:seat_state - ON_SA1 + 2
+    cmp #$0004
+    bne @done
+    BYTE_A
+    lda #$FF
+    sta <PHASE
+    WORD_A
+    rts
+
+; what the console shows besides the objects, and the frame's sounds
+show_state:
+    .a16
+    lda <PHASE
+    and #$00FF
+    sta a:stage_phase - ON_SA1
+    lda <STAGE_PART
+    and #$00FF
+    sta a:stage_part - ON_SA1
+    lda a:PALETTE_EFFECT
+    stz a:PALETTE_EFFECT
+    and #$00FF
+    beq @same
+    ldx #$0003
+    cmp #$0016
+    beq :+
+    dex
+    dex
+    cmp #$0021                  ; (the street's comes back)
+    beq :+
+    dex
+:   stx a:light_off - ON_SA1
+@same:
+    ; players_push_y: the closing scene's camera goes up with it
+    lda <$E6
+    xba
+    sta a:camera_push - ON_SA1
+    stz <$E6
+    stz <$E4
+    ldy #$0000
+    ldx #BART_VALUES
+    jsr @seat
+    ldy #$0002
+    ldx #HOMER_VALUES
+    jsr @seat
+    ; the arcade's queue of sounds: words in a ring from 4904 on
+    ldy #$0000
+    lda a:$4902
+    xba
+    tax
+@sound:
+    txa
+    xba
+    cmp a:$4900
+    beq @heard
+    cpy #16
+    bcs @heard
+    lda a:$0000,x
+    sta a:sound_commands - ON_SA1,y
+    iny
+    iny
+    inx
+    inx
+    cpx #$4940
+    bcc @sound
+    ldx #$4904
+    bra @sound
+@heard:
+    sta a:$4902
+    sty a:sound_count - ON_SA1
+    rts
+@seat:
+    lda a:$0000,x
+    xba
+    sta a:seat_lives - ON_SA1,y
+    lda a:$0004,x
+    xba
+    sta a:seat_points - ON_SA1,y
+    phx
+    tyx
+    lda f:seat_objects,x
+    tax
+    lda a:$0000,x
+    and #$00FF
+    beq :+                      ; (not in: an empty bar)
+    lda a:$001B,x
+    and #$00FF
+:   sta a:seat_vitality - ON_SA1,y
+    plx
+    rts
+
+; the next frame of each object, and where it is on the street, for main.s. DB = 40, the arcade's page
+show_objects:
+    .a16
+    stz a:hang_kind - ON_SA1
+    stz a:shutter_y - ON_SA1
+    ldx #OBJECTS + (SLOTS - 1) * $60
+    ldy #2 * SLOTS - 2
+@object:
+    lda a:$0000,x
+    and #$00FF
+    cmp #$0002
+    bcs @there
+    lda #$0000
+    sta a:slot_wanted - ON_SA1,y
+@hidden:
+    lda #$0000
+    sta a:slot_depth - ON_SA1,y
+@next:
+    txa
+    sec
+    sbc #$0060
+    tax
+    dey
+    dey
+    bpl @object
+    rts
+@there:
+    lda a:slot_shown,y
+    sta a:ENEMY_FRAME           ; (a frame that is held is not written again)
+    lda a:slot_shown_bank,y
+    sta a:ENEMY_FRAME_BANK
+    phy
+    BYTE_A
+    jsl animate_far
+    WORD_A
+    ply
+    lda a:ENEMY_FRAME
+    sta a:slot_shown,y
+    sta a:slot_wanted - ON_SA1,y
+    sta a:frame_place
+    lda a:ENEMY_FRAME_BANK
+    sta a:slot_shown_bank,y
+    sta a:slot_wanted_bank - ON_SA1,y
+    sta a:frame_place + 2
+    lda a:$0011,x
+    xba
+    eor #$FFFF
+    sec
+    adc #368
+    clc
+    adc a:arcade_y
+    sta a:slot_y - ON_SA1,y
+    lda a:$0016,x
+    xba
+    sta a:slot_z - ON_SA1,y
+    lda a:$0000,x
+    bit #$0080
+    beq @hidden                 ; the arcade does not show it (it blinks): its cells stay in the video RAM
+    lda a:$0004,x               ; its character and animation: what the layers show instead
+    and #$7FFF
+    cmp #$000F
+    beq @painted
+    cmp #$110F
+    beq @lights
+    cmp #$120F
+    beq @balloon
+    cmp #$170F
+    beq @shutter
+    jmp @drawn
+@lights:
+    lda #$0001
+    bra @hang
+@balloon:
+    lda #$0002
+@hang:
+    sta a:hang_kind - ON_SA1
+    lda a:slot_y - ON_SA1,y
+    sec
+    sbc a:slot_z - ON_SA1,y
+    sec
+    sbc a:arcade_y
+    sta a:hang_y - ON_SA1
+    bra @painted
+@shutter:
+    lda a:slot_y - ON_SA1,y
+    sec
+    sbc a:slot_z - ON_SA1,y
+    sta a:shutter_y - ON_SA1
+@painted:
+    lda #$0000
+    sta a:slot_wanted - ON_SA1,y
+    jmp @hidden
+@drawn:
+    lda a:$000C,x
+    xba
+    clc
+    adc a:arcade_x
+    sec
+    sbc #64
+    sta a:slot_x - ON_SA1,y
+    ; is any of it on the screen? Its frame has how far it goes (convert.py)
+    lda a:slot_wanted - ON_SA1,y
+    bne :+
+    jmp @hidden
+:   phx
+    phy
+    phb
+    ldx a:frame_place
+    lda a:frame_place + 1       ; (the bank high)
+    pha
+    plb
+    plb
+    lda a:$0008,x
+    tay
+    lda a:$000A,x
+    tax
+    plb
+    sty a:left_edge
+    stx a:right_edge
+    ply
+    plx
+    lda a:slot_x - ON_SA1,y
+    sec
+    sbc a:sa1_camera_x - ON_SA1
+    sta a:sa1_work
+    lda a:$0009,x
+    bit #$0040
+    bne @flipped
+    lda a:sa1_work
+    clc
+    adc a:right_edge
+    dec a
+    bmi @outside
+    lda a:sa1_work
+    clc
+    adc a:left_edge
+    bra @edge
+@flipped:
+    lda a:sa1_work
+    sec
+    sbc a:left_edge
+    dec a
+    bmi @outside
+    lda a:sa1_work
+    sec
+    sbc a:right_edge
+@edge:
+    bmi @seen
+    cmp #$0100
+    bcc @seen
+@outside:
+    jmp @painted
+@seen:
+    lda a:$0009,x               ; 40: it faces left; 20: it is behind the layer B, as in a shop, until it comes out
+    and #$0060
+    bit #$0020
+    bne :+
+    ora #$0030
+:   xba                         ; the sprite's: 4000 its flip, 3000 before both layers, 2000 between them
+    sta a:slot_flip - ON_SA1,y
+    ; the order to draw them in: from 1 on, however far they are
+    lda a:slot_y - ON_SA1,y
+    clc
+    adc #$0400
+    sta a:slot_depth - ON_SA1,y
+    jmp @next
+
+; the arcade's player X no nearer to the sides than SIDE
+keep_inside:
+    lda a:$000C,x
+    xba
+    cmp #LEFT_SIDE
+    bpl :+
+    lda #LEFT_SIDE
+    bra @put
+:   cmp #RIGHT_SIDE
+    bmi @in
+    lda #RIGHT_SIDE
+@put:
+    ARCADE_WORD {a:$000C,x}
+@in:
+    rts
+
+; the pad's word (B Y select start up down left right, A X L R) as the arcade's byte: left 1, right 2, up 4, down 8,
+; attack 10 (Y or X), jump 20 (B or A)
+arcade_buttons:
+    sta a:sa1_work
+    xba
+    and #$000F
+    asl
+    tax
+    lda f:joystick,x
+    sta a:sa1_work_2
+    lda a:sa1_work
+    bit #$4040
+    beq :+
+    lda #$0010
+    tsb a:sa1_work_2
+    lda a:sa1_work
+:   bit #$8080
+    beq :+
+    lda #$0020
+    tsb a:sa1_work_2
+:   lda a:sa1_work_2
+    rts
+
+.rodata
+seat_objects:   .word BART, HOMER
+seat_bits:      .word 4, 2
+.code

@@ -1,0 +1,28 @@
+# LoROM, with an SA-1: the program in bank 0, the converted data from bank 1 (build.py writes its banks here)
+MEMORY {
+    ZP:     start = $0000, size = $0100, type = rw;
+    WRAM:   start = $0200, size = $1B00, type = rw;
+    # the first 8 KB of the cartridge's RAM, as the console sees them: the SA-1 has them at 40:0000
+    SA1RAM: start = $1200, size = $0A00, type = rw;     # 40:1200, what the SA-1 alone uses
+    SHARED: start = $6100, size = $1000, type = rw;
+    ROM0:   start = $008000, size = $7FB0, type = ro, file = %O, fill = yes, fillval = $FF;
+    HEAD:   start = $00FFB0, size = $0050, type = ro, file = %O, fill = yes, fillval = $FF;
+@MEMORY@
+}
+SEGMENTS {
+    ZEROPAGE: load = ZP,   type = zp;
+    BSS:      load = WRAM, type = bss;
+    SA1RAM:   load = SA1RAM, type = bss;
+    SHARED:   load = SHARED, type = bss;
+    CODE:     load = ROM0, type = ro;
+    RODATA:   load = ROM0, type = ro;
+    HEADER:   load = HEAD, type = ro;
+@SEGMENTS@
+    ENEMIES: load = CODE1, type = ro;
+@FIXED@
+@WINDOW@
+    PLAYERS: load = CODE4, type = ro;
+    SCENERY: load = CODE5, type = ro;
+    STAGE: load = CODE6, type = ro;
+    ANIMATIONS: load = STEPS, type = ro;
+}

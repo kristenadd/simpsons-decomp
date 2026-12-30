@@ -1,0 +1,10 @@
+# The start of stage 1 for the Super Nintendo's scene (build.py, convert.py): a two-player game, Homer picked with
+# one and Bart with the other (Bart ends up as 1P, on the first stick, and Homer as 2P), the story skipped, no pad touched after. They can play from frame 1955
+700 press coin1
+710 press coin2
+760 press start1
+770 press start2
+800 press right1 6
+830 press attack1 6
+860 press attack2 6
+1600 press attack1 8    # the story skipped

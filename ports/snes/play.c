@@ -1,0 +1,346 @@
+/* play: runs a cartridge of the port without a picture, thousands of frames a second, with pads pressed at random, and
+   looks for what must not happen: code that is not translated (TRAPPED), a crash, a frame that takes longer than one.
+   play CARTRIDGE.sfc SYMBOLS.lbl FRAMES SEED [ACTIVE: how often in 256 a button is down]
+   With BOT=FILE in the environment the players go for the nearest goon and hit it, and what they press is written to FILE
+   as main.s's demo_script has it (demo.inc is one of these); with PADS=FILE the random ones are.
+   The two CPUs, the console's and the SA-1, are check.c's, run in turns by their clocks (without what they wait for each
+   other's ROM and RAM accesses); of the rest only what the program needs: the NMI, its wait, the sizes of the DMAs. */
+#define main check_main
+#include "translate/check.c"
+#undef main
+
+/* each CPU's registers while the other runs */
+static struct cpu { uint32_t X, Y, S, PC, D, DB, PB, C; int N, V, Z, CY, M; uint64_t clocks; } other;
+static int sa1_runs; static uint64_t sa1_busy, busy_all, busy_top;
+static void change_cpu(void)
+{
+	const struct cpu now = { X, Y, S, PC, D, DB, PB, C, N, V, Z, CY, M, clocks };
+	X = other.X; Y = other.Y; S = other.S; PC = other.PC; D = other.D; DB = other.DB; PB = other.PB; C = other.C;
+	N = other.N; V = other.V; Z = other.Z; CY = other.CY; M = other.M; clocks = other.clocks; other = now; on_sa1 = !on_sa1;
+}
+static int decimal, waiting, interrupts_on, shown;
+static uint32_t pad[2], dma_bytes, dma_most;
+static uint8_t registers[0x10000];
+static uint32_t symbol(const char *path, const char *wanted)
+{
+	FILE *f = fopen(path, "r"); long value; char name[128]; uint32_t found = 0;
+	while (fscanf(f, "al %lx .%127s\n", &value, name) == 2) if (!strcmp(name, wanted)) found = (uint32_t)value;
+	fclose(f);
+	if (!found) { fprintf(stderr, "no %s\n", wanted); exit(2); }
+	return found;
+}
+static uint32_t opcode(void) { return PC < 0x8000 ? wram[PC] : rom[((PB & 0x3F) + (PB & 0x80 && rom_size > 0x200000 ? 0x40 : 0)) * 0x8000 + PC - 0x8000]; }
+/* what check.c's core does not have: the console's registers, and the opcodes only the program itself uses */
+static int also(void)
+{
+	const uint32_t op = opcode();
+	uint32_t a, v;
+	switch (op)
+	{
+		case 0xF8: PC++; in(1); decimal = 1; return 1;
+		case 0xD8: PC++; in(1); decimal = 0; return 1;
+		case 0x69:                                          /* ADC # of 16 bits in decimal: the only one there is */
+			if (!decimal) return 0;
+			if (M) { fault = 9; return 1; }
+			PC++; v = f16(); a = CY;
+			for (int digit = 0; digit < 16; digit += 4) { a = (C >> digit & 15) + (v >> digit & 15) + a; const uint32_t d = a > 9 ? a - 10 : a; a = a > 9; v = (v & ~(15u << digit)) | d << digit; }
+			CY = (int)a; C = v; nz(C, 1); return 1;
+		case 0x78: case 0x58: case 0xFB: PC++; in(1); return 1;                                  /* SEI CLI XCE */
+		case 0x5C: PC++; a = f16(); PB = f8(); PC = a; return 1;                                  /* JML */
+		case 0x22: PC++; a = f16(); in(1); push(PB); v = f8(); push16((PC - 1) & 0xFFFF); PB = v; PC = a; return 1;
+		case 0x6B: PC++; in(2); PC = (pull16() + 1) & 0xFFFF; PB = pull(); return 1;                 /* RTL */
+		case 0x9A: PC++; in(1); S = X; return 1;
+		case 0x5B: PC++; in(1); D = C; nz(D, 1); return 1;
+		case 0x0B: PC++; in(1); push16(D); return 1;
+		case 0x2B: PC++; in(2); D = pull16(); nz(D, 1); return 1;
+		case 0x4B: PC++; in(1); push(PB); return 1;
+		case 0x8B: PC++; in(1); push(DB); return 1;
+		case 0xAB: PC++; in(2); DB = pull(); nz(DB, 0); return 1;
+		case 0xCB: PC++; in(2); waiting = 1; return 1;
+		case 0x54: PC++; v = f8(); a = f8(); DB = v; do { wr(v << 16 | Y, rd(a << 16 | X)); X = (X + 1) & 0xFFFF; Y = (Y + 1) & 0xFFFF; C = (C - 1) & 0xFFFF; in(4); } while (C != 0xFFFF); return 1;
+		case 0x04: PC++; a = dp(); goto tsb;
+		case 0x0C: PC++; a = DB << 16 | f16();
+		tsb: v = get(a); Z = !(v & getA()); in(1); put(a, v | getA()); return 1;
+		case 0x14: PC++; a = dp(); goto trb;
+		case 0x1C: PC++; a = DB << 16 | f16();
+		trb: v = get(a); Z = !(v & getA()); in(1); put(a, v & ~getA()); return 1;
+		case 0xB4: PC++; Y = r16z(mode(0x15, 0)); nz(Y, 1); return 1;
+		case 0x94: PC++; w16(mode(0x15, 1), Y); return 1;
+		case 0x00: case 0x02: case 0x42: case 0xDB: fault = 9; return 1;
+	}
+	return 0;
+}
+/* the sound's processor, as far as the console sees it: it takes every packet at once, and half a ring as soon as it is full */
+static long heard[65536];            /* the sounds asked for, by the arcade's command word */
+static uint64_t spent[0x10000];      /* the console's clocks by address, for PROFILE=FILE */
+static uint8_t apu[4] = { 0xAA }; static long packets[8], played[3] = { -1, -1, -1 }, frame_now, late[3]; static int apu_runs, tune;
+static uint32_t apu_read(uint32_t port)
+{
+	if (port == 0) return apu[0];
+	if (!apu_runs) return port == 1 ? 0xBB : 0;
+	if (port == 1 && !packets[1]) return 0x5A;
+	/* the halves done with, by the time that has passed since the ring began to sound; the music's notes: as they are read */
+	const int kind = port == 1 ? 4 : (int)port, ring = kind - 2; const long half = kind == 4 ? 672 : 336;
+	const double lasts = ring == 2 ? 3584 / 13000.0 : 1792 / 10000.0;
+	if (ring == 2 && !tune) return (uint32_t)(packets[kind] >= half ? packets[kind] / half - 1 : 0) & 255;
+	return played[ring] < 0 ? 0 : (uint32_t)((frame_now - played[ring]) / 60.1 / lasts) & 255;
+}
+static void apu_write(uint32_t port, uint32_t value)
+{
+	static uint8_t sent[4];
+	sent[port] = (uint8_t)value;
+	if (port) return;
+	if (!apu_runs) { static long bytes; if (sent[0] != 0xCC && !sent[1] && bytes > 1 && sent[0] != (uint8_t)(apu[0] + 1)) apu_runs = 1; bytes++; apu[0] = sent[0]; return; }	/* its own loader: a byte with each count, then a jump */
+	static int more, kind;
+	if (value == apu[0]) printf("frame: a packet with the last one's number\n");
+	if (more && value != (uint8_t)(apu[0] + 1)) printf("a burst with a wrong number\n");
+	apu[0] = (uint8_t)value; clocks += 900;
+	if (more) { more--; packets[kind]++; return; }
+	kind = (int)(value >> 5); packets[kind]++; clocks += 900;
+	if (kind != 1) { more = 15; return; }
+	if (sent[1] == 5) played[sent[2]] = frame_now;
+	if (sent[1] == 1) { packets[4] = 0; played[2] = -1; tune = sent[2] == 2; }
+	else if (sent[1] == 2 || sent[1] == 3) { packets[sent[1]] = 0; played[sent[1] - 2] = -1; }
+}
+/* the registers: check.c's rd and wr stop at them, so the program's own accesses are looked at first */
+static int io(void)
+{
+	if (on_sa1 || (PC < 0x8000 && PC >= 0x2000)) return 0;
+	const uint8_t *at = PC < 0x8000 ? wram + PC : rom + ((PB & 0x3F) + (PB & 0x80 && rom_size > 0x200000 ? 0x40 : 0)) * 0x8000 + PC - 0x8000;
+	const uint32_t op = at[0];
+	const int length = op == 0x8F || op == 0xAF ? 4 : 3;
+	const uint32_t low = at[1] | at[2] << 8, bank = length == 4 ? at[3] : DB;
+	uint32_t value = 0, index = 0;
+	int store = 0, wide = !M;
+	switch (op)
+	{
+		case 0x8D: case 0x8F: store = 1; value = C; break;
+		case 0x9C: store = 1; break;
+		case 0x9E: store = 1; index = X; break;
+		case 0x8E: store = 1; value = X; wide = 1; break;
+		case 0x8C: store = 1; value = Y; wide = 1; break;
+		case 0xAD: case 0xAF: case 0xCD: break;
+		case 0xEC: wide = 1; break;
+		case 0xBD: index = X; break;
+		default: return 0;
+	}
+	const uint32_t place = low + index;
+	if ((bank & 0x7F) >= 0x40 || place < 0x2100 || place >= 0x4400 || (place >= 0x2300 && place < 0x4200)) return 0;
+	PC += (uint32_t)length; clocks += 6 * (uint32_t)(length + 1 + wide);
+	if (place >= 0x2140 && place < 0x2144)
+	{
+		if (store) { apu_write(place - 0x2140, value & 255); if (wide) apu_write(place - 0x213F, value >> 8 & 255); return 1; }
+		clocks += 300;                  /* (its answer takes a while) */
+		value = apu_read(place - 0x2140) | (wide && place < 0x2143 ? apu_read(place - 0x213F) << 8 : 0);
+		if (op == 0xCD) { cmp(getA(), value, !M); }
+		else if (op == 0xEC) { cmp(X, value, 1); }
+		else setA(value);
+		return 1;
+	}
+	if (op == 0xCD || op == 0xEC || op == 0xBD) { PC -= (uint32_t)length; return 0; }
+	if (!store && place >= 0x4214 && place < 0x4218) { setA((uint32_t)(registers[place] | registers[place + 1] << 8)); return 1; }
+	if (!store) { value = place == 0x4218 ? pad[0] : place == 0x421A ? pad[1] : place == 0x4212 ? 0 : 0xC2; setA(value); return 1; }
+	if (place == 0x2200 && !(value & 0x20) && !sa1_runs)       /* the SA-1 starts */
+	{
+		sa1_runs = 1; other = (struct cpu){ 0 }; other.PC = registers[0x2203] | registers[0x2204] << 8; other.M = 1; other.clocks = clocks;
+	}
+	registers[place] = (uint8_t)value; if (wide) registers[place + 1] = (uint8_t)(value >> 8);
+	if (place == 0x4206)        /* the division */
+	{
+		const uint32_t of = registers[0x4204] | registers[0x4205] << 8, by = registers[0x4206];
+		const uint32_t whole = by ? of / by : 0xFFFF, rest = by ? of % by : of;
+		registers[0x4214] = (uint8_t)whole; registers[0x4215] = (uint8_t)(whole >> 8); registers[0x4216] = (uint8_t)rest; registers[0x4217] = (uint8_t)(rest >> 8);
+	}
+	if (place == 0x4200) interrupts_on = value & 0x80;
+	if (place == 0x420B) { const uint32_t size = registers[0x4305] | registers[0x4306] << 8; dma_bytes += size ? size : 0x10000; clocks += 8 * (size ? size : 0x10000); }
+	if (place == 0x2100 && (value & 0x8F) == 0x0F) shown = 1;
+	return 1;
+}
+/* a word of the program's: in the console's RAM, or at 6000 in the cartridge's */
+static const uint8_t *at_place(uint32_t a) { return (a & 0xFFFF) >= 0x6000 ? bwram + (a & 0xFFFF) - 0x6000 : wram + (a & 0x1FFFF); }
+static uint32_t word(uint32_t a) { const uint8_t *p = at_place(a); return p[0] | p[1] << 8; }
+static uint32_t arcade(uint32_t a) { return ram[a] << 8 | ram[a + 1]; }
+/* a player's pad, to walk up to the nearest enemy on the screen and hit it; to the right when there is none */
+static uint32_t bot(uint32_t me, long frame, uint32_t chance)
+{
+	const int x = (int16_t)arcade(me + 0xC), y = (int16_t)arcade(me + 0x11);
+	int best = 100000, dx = 0, dy = 0;
+	for (uint32_t o = 0x4F80; o < 0x5280; o += 0x60)
+	{
+		if (ram[o] < 2 || !ram[o + 0x1B]) continue;
+		const int ex = (int16_t)arcade(o + 0xC), ey = (int16_t)arcade(o + 0x11), away = abs(ex - x) + 2 * abs(ey - y);
+		if (ex < 100 || ex > 340) continue;
+		if (away < best) { best = away; dx = ex - x; dy = ey - y; }
+	}
+	uint32_t pad = 0;
+	if (best == 100000) return 0x0100;
+	if (dx > 34) pad |= 0x0100; else if (dx < -34) pad |= 0x0200;
+	else if (abs(dx) < 14) pad |= dx > 0 ? 0x0200 : 0x0100;      /* (too near to hit) */
+	else if ((dx > 0) == ((ram[me + 9] & 0x40) != 0)) pad |= dx > 0 ? 0x0100 : 0x0200;     /* turn to it */
+	if (dy > 6) pad |= 0x0800; else if (dy < -6) pad |= 0x0400;
+	if (abs(dx) < 48 && abs(dy) < 12 && (frame + (me == 0x4B00 ? 0 : 5)) % 12 < 4) pad |= 0x4000;
+	if (best < 90 && chance % 150 == 0) pad |= 0x8000;
+	return pad;
+}
+int main(int argc, char **argv)
+{
+	FILE *f = fopen(argv[1], "rb");
+	fseek(f, 0, SEEK_END); rom_size = ftell(f); rewind(f); rom = malloc((size_t)rom_size); fread(rom, 1, (size_t)rom_size, f); fclose(f);
+	const long frames = atol(argv[3]);
+	uint32_t random = (uint32_t)atol(argv[4]) * 2654435761u + 1;
+	const uint32_t active = argc > 5 ? (uint32_t)atoi(argv[5]) : 60;
+	const uint32_t trapped = symbol(argv[2], "trapped_at"), nmi_at = symbol(argv[2], "nmi_fast"), wait_at = symbol(argv[2], "frame_wait") & 0xFFFF, at_left = symbol(argv[2], "st_left"), ready_at = symbol(argv[2], "frame_count") - 2;
+	const uint32_t at_x = symbol(argv[2], "slot_x"), at_y = symbol(argv[2], "slot_y"), at_oam = symbol(argv[2], "oam"), at_wanted = symbol(argv[2], "slot_wanted"), at_shown = symbol(argv[2], "slot_frame"), at_camera = symbol(argv[2], "camera_x"), at_phase = symbol(argv[2], "stage_phase"); long outside = 0;
+	const int trace = getenv("TRACE") != NULL;
+	FILE *script = getenv("BOT") ? fopen(getenv("BOT"), "w") : getenv("PADS") ? fopen(getenv("PADS"), "w") : NULL; const int bots = getenv("BOT") != NULL;
+	if (script) fprintf(script, "; demo.inc: main.s's demo_script: frames, pad 1, pad 2. Written by play.c (BOT), seed %s\n    .word 2, 0, 0\n", argv[4]);
+	/* counts: hits taken, goons beaten, lives, states seen */
+	uint64_t work, total = 0, most = 0; long over = 0, hits[3] = { 0 }, beaten = 0, lost = 0; uint32_t last[3] = { 0 }, was = 0;
+	long came[256] = { 0 }, at_once[9] = { 0 }, thrown = 0, sparks = 0, crowded = 0, waits = 0; int sprites = 0, across = 0; uint64_t work_of[9] = { 0 };
+	static const uint32_t object[3] = { 0x4B00, 0x4BC0, 0x4F80 }; uint8_t states[3][256] = { { 0 } }, animations[3][256] = { { 0 } };
+	on_sa1 = 0; PB = 0; PC = rom[0x7FFC] | rom[0x7FFD] << 8; M = 1; S = 0x1FF; D = 0; DB = 0;
+	uint32_t history[64] = { 0 }; uint64_t n = 0;
+	for (long frame = -1; frame < frames; frame++)
+	{
+		const uint64_t start = clocks;
+		uint64_t steps = 0, done_at = 0;
+		frame_now = frame;
+		waiting = 0;
+		for (;;)
+		{
+			while (!fault && !waiting && steps++ < (frame < 0 ? 60000000u : 8000000u))
+			{
+				if (sa1_runs && other.clocks < clocks)
+				{
+					change_cpu();
+					const uint64_t from = clocks; const int job = iram[0x700];
+					while (!fault && clocks < other.clocks + 100 && !(frame >= 0 && word(trapped)))
+					{
+						if (PC < 0x8000 && (PB & 0x7F) < 0x40) { fault = 8; break; }
+						history[n++ & 63] = PB << 16 | PC;
+						if (!also()) { fault = 0; step(); }
+					}
+					if (job) sa1_busy += clocks - from;
+					if (fault) break;       /* (its registers are the ones printed) */
+					change_cpu();
+				}
+				if (frame >= 0 && word(trapped)) break;
+				if (PC >= 0x2000 && PC < 0x8000) { fault = 8; break; }
+				if (PC >= 0x8000) history[n++ & 63] = PB << 16 | PC;
+				/* the frame's work is done: until the vertical blank the console hands the sound over */
+				if (PC == wait_at && word(ready_at)) { if (!done_at) done_at = clocks; if (clocks - start >= 295056) { waiting = 1; break; } }
+				{ const uint32_t at_pc = PC; static uint32_t at_play; if (!at_play) at_play = symbol(argv[2], "play_sound"); if (at_pc == (at_play & 0xFFFF) && (PB & 0x7F) == (at_play >> 16 & 0x7F)) heard[(C & 255) << 8 | C >> 8]++; const uint64_t was_clocks = clocks; const int idle = done_at != 0;
+				if (!io() && !also()) { fault = 0; step(); }
+				static long from = -1; if (from < 0) from = getenv("FROM") ? atol(getenv("FROM")) : 2; if (!idle && frame >= from && at_pc < 0x10000) spent[at_pc] += clocks - was_clocks; }
+			}
+			if (getenv("RINGS") && frame >= atol(getenv("RINGS")) && frame < atol(getenv("RINGS")) + 40) for (int ring = 0; ring < 3; ring++)
+				printf("%s%ld:%d state %u left %u half %u sent %u done %u", ring ? "  " : "\nrings ", frame, ring, word(at_left + 2 * (uint32_t)ring - 12), word(at_left + 2 * (uint32_t)ring), word(at_left + 2 * (uint32_t)ring + 60), word(at_left + 2 * (uint32_t)ring + 66), apu_read(ring == 2 ? 1 : (uint32_t)ring + 2));
+			for (int ring = 0; ring < 3; ring++)
+			{
+				static long told[3]; const int half = ring == 2 ? 672 : 336; const uint32_t left = word(at_left + 2 * (uint32_t)ring);
+				if (played[ring] < 0 || !left || (ring == 2 && !tune)) continue;
+				const double turns = (frame - played[ring]) / 60.1 / (ring == 2 ? 3584 / 13000.0 : 1792 / 10000.0);
+				if ((long)(packets[ring + 2] / (double)half * 100) < (long)(turns * 100)) { late[ring]++; told[ring] = frame; if (getenv("DRY")) printf("dry %d frame %ld age %ld had %ld of %.0f left %u work %llu\n", ring, frame, frame - played[ring], packets[ring + 2], turns * half, left, (unsigned long long)(done_at - start)); }
+			}
+			break;
+		}
+		if (fault || !waiting || word(trapped))
+		{
+			printf("STOPPED at frame %ld: %s, fault %d, %02X:%04X, trapped %02X%02X%02X, S %04X DB %02X D %04X X %04X Y %04X\n", frame, word(trapped) ? "code not translated" : "crash or endless", fault, PB, PC, at_place(trapped)[2], at_place(trapped)[1], at_place(trapped)[0], S, DB, D, X, Y);
+			for (int i = 0; i < 3; i++) printf("  %04X: state %02X anim %02X x %04X y %04X z %04X vitality %02X action %02X\n", object[i], ram[object[i]], ram[object[i] + 5], arcade(object[i] + 0xC), arcade(object[i] + 0x11), arcade(object[i] + 0x16), ram[object[i] + 0x1B], ram[object[i] + 0x30]);
+			for (uint32_t o = 0x4A40; o < 0x56A0; o += 0x60) if (ram[o]) printf("  %04X: flags %02X type %d character %02X anim %02X state %02X x %04X y %04X\n", o, ram[o], ram[o + 1], ram[o + 4], ram[o + 5], ram[o + 0x30], arcade(o + 0xC), arcade(o + 0x11));
+			for (uint64_t i = n > 24 ? n - 24 : 0; i < n; i++) printf(" %06X", history[i & 63]);
+			printf("\n"); return 1;
+		}
+		 const uint64_t busy = sa1_busy; sa1_busy = 0; if (frame > 1) { busy_all += busy; if (busy > busy_top) busy_top = busy; }
+		work = (done_at ? done_at : clocks) - start; if (frame > 1) { total += work; if (work > most) most = work; if (work > 346888 - 38 * 1364) over++; }
+		/* the NMI */
+		const uint64_t before = clocks;
+		if (interrupts_on)
+		{
+			push(PB); push16(PC); push(flags()); PB = nmi_at >> 16; PC = nmi_at & 0xFFFF; const uint32_t s = S; (void)before;
+			dma_bytes = 0;
+			for (;;)
+			{
+				const uint32_t op = opcode();
+				if (op == 0x40 && S == s) { uint32_t v = pull(); N = v >> 7 & 1; V = v >> 6 & 1; M = v >> 5 & 1; Z = v >> 1 & 1; CY = v & 1; PC = pull16(); PB = pull(); break; }
+				if (!io() && !also()) step();
+				if (fault) { printf("STOPPED in the NMI at frame %ld: %02X:%04X\n", frame, PB, PC); return 1; }
+			}
+			if (dma_bytes > dma_most) dma_most = dma_bytes;
+			static uint64_t nmi_most; if (frame > 1 && clocks - before > nmi_most) { nmi_most = clocks - before; if (nmi_most > 38 * 1364) { printf("frame %ld: the NMI takes %llu clocks, past the blank\n", frame, (unsigned long long)nmi_most); } }
+		}
+
+		for (int p = 0; p < 2; p++)
+		{
+			random = random * 1103515245u + 12345; const uint32_t r = random >> 12;
+			static uint32_t held[2]; static int until[2];
+			if (until[p]-- <= 0) { held[p] = (r & 3) == 0 ? 0x0100 : (r & 3) == 1 ? 0x0200 : (r & 3) == 2 ? 0x0100 : 0; if ((r >> 2 & 3) == 0) held[p] |= 0x0400; if ((r >> 2 & 3) == 1) held[p] |= 0x0800; until[p] = (int)(r >> 4 & 63); }
+			random = random * 1103515245u + 12345;
+			pad[p] = held[p] | ((random >> 16 & 255) < active ? 0x4000 : 0) | ((random >> 24 & 255) < active / 6 ? 0x8000 : 0) | ((random >> 8 & 255) == 7 ? 0x1000 : 0);     /* (start: in again) */
+		}
+		if (script && (!bots || word(at_camera) > 1380)) { static uint32_t kept[2]; if (frame % 3 == 0) { kept[0] = pad[0]; kept[1] = pad[1]; } pad[0] = kept[0]; pad[1] = kept[1]; }      /* (a short script) */
+		if (script)
+		{
+			static uint32_t was_pressed[2]; static int times;
+			if (bots && word(at_camera) <= 1380) for (int p = 0; p < 2; p++) { random = random * 1103515245u + 12345; pad[!p] = bot(object[p], frame, random >> 12); }
+			if (times && (pad[0] != was_pressed[0] || pad[1] != was_pressed[1])) { fprintf(script, "    .word %d, $%04X, $%04X\n", times, was_pressed[0], was_pressed[1]); times = 0; }
+			was_pressed[0] = pad[0]; was_pressed[1] = pad[1]; times++;
+			if (frame == frames - 1) { fprintf(script, "    .word %d, $%04X, $%04X\n    .word 0\n", times, pad[0], pad[1]); fclose(script); }
+		}
+		for (int i = 0; i < 3; i++)
+		{
+			const uint32_t o = object[i], v = ram[o + 0x1B];
+			if (ram[o] >= 2) { states[i][ram[o + 0x30]] = 1; animations[i][ram[o + 5] & 127] = 1; if (v < last[i]) hits[i]++; }
+			if (i < 2 && ram[o + 0x30] == 0x1F && was != 0x1F && i == 0) lost++;
+			last[i] = v;
+		}
+		was = ram[0x4B30];
+		/* the enemies: how many come of each type, how many at once; those gone. The sprites on a line (the console has 32,
+		   and 34 tiles: 17 of these) and the frames' cells that wait for a later vertical blank */
+		static int goon[8]; int now = 0;
+		for (int i = 0; i < 8; i++)
+		{
+			const uint32_t o = 0x4F80 + 0x60 * (uint32_t)i; const int there = ram[o] >= 2;
+			if (goon[i] && !there) beaten++;
+			if (there && !goon[i]) came[ram[o + 1]]++;
+			goon[i] = there; now += there;
+		}
+		at_once[now]++; if (now) { work_of[now] += work; }
+		for (uint32_t o = 0x4D40; o < 0x4F80; o += 0x60) if (ram[o] >= 2) thrown++;
+		if (ram[0x4B60] >= 2 && ram[0x4B64] == 0x0E) sparks++;
+		if (ram[0x4C20] >= 2 && ram[0x4C24] == 0x0E) sparks++;
+		uint8_t line[256] = { 0 }; int used = 0, widest = 0;
+		for (uint32_t i = 0; i < 512; i += 4) if (wram[at_oam + i + 1] < 224 || wram[at_oam + i + 1] > 240) { used++; for (int k = 0; k < 16; k++) line[(uint8_t)(wram[at_oam + i + 1] + k)]++; }
+		for (int i = 0; i < 224; i++) if (line[i] > widest) widest = line[i];
+		if (used > sprites) sprites = used;
+		if (widest > across) across = widest;
+		if (widest > 17) crowded++;
+		for (uint32_t i = 0; i < 66; i += 2) if (word(at_wanted + i) != word(at_shown + i)) waits++;
+		/* a player's feet out of the picture */
+		for (int i = 0; i < 2; i++) { const int x = (int)(int16_t)word(at_x + 4 + 4 * (uint32_t)i) - (int)word(at_camera), y = (int)(int16_t)word(at_y + 4 + 4 * (uint32_t)i) - (int)word(at_camera + 2); if (ram[object[i]] >= 2 && (x < 0 || x > 255 || y > 224)) outside++; }
+		{ static uint32_t phase = 99; if (word(at_phase) != phase) { phase = word(at_phase); printf("  frame %ld: phase %u, camera %u, part %u, lives %d %d\n", frame, phase, word(at_camera), ram[0x4880], arcade(0x49E0), arcade(0x49E8)); } }
+		if (frame == frames - 1 && getenv("SOUNDS")) { for (int i = 0; i < 65536; i++) if (heard[i]) printf("%04X %ld\n", i, heard[i]); printf("\n"); }
+		if (getenv("AT") && atol(getenv("AT")) == frame)      /* what there is to draw, and the sprites */
+		{
+			for (uint32_t i = 0; i < 66; i += 2) if (word(at_wanted + i) || word(at_shown + i))
+				printf("object %u: frame %02X:%04X shown %04X x %d y %d depth %04X\n", i / 2, at_place(symbol(argv[2], "slot_wanted_bank") + i)[0], word(at_wanted + i), word(at_shown + i), (int16_t)word(at_x + i), (int16_t)word(at_y + i), word(symbol(argv[2], "slot_depth") + i));
+			for (uint32_t i = 0; i < 512; i += 4) if (wram[at_oam + i + 1] != 0xF0) printf("%u: %d %d %04X%s", i / 4, wram[at_oam + i], wram[at_oam + i + 1], word(at_oam + i + 2), i % 24 == 20 ? "\n" : "; ");
+			printf("\n");
+		}
+		if (trace) printf("%ld pads %04X %04X | H %02X st%02X an%02X x%d y%d z%d v%d | B %02X st%02X an%02X x%d y%d z%d v%d | G %02X st%02X an%02X x%d y%d z%d v%d | cam %d work %llu\n", frame, pad[0], pad[1],
+			ram[0x4B00], ram[0x4B30], ram[0x4B05], arcade(0x4B0C), arcade(0x4B11), arcade(0x4B16), ram[0x4B1B], ram[0x4BC0], ram[0x4BF0], ram[0x4BC5], arcade(0x4BCC), arcade(0x4BD1), arcade(0x4BD6), ram[0x4BDB],
+			ram[0x4F80], ram[0x4FB0], ram[0x4F85], arcade(0x4F8C), arcade(0x4F91), arcade(0x4F96), ram[0x4F9B], word(symbol(argv[2], "camera_x")), (unsigned long long)work);
+	}
+	int seen_states[3] = { 0 }, seen_animations[3] = { 0 };
+	for (int i = 0; i < 3; i++) for (int k = 0; k < 256; k++) { seen_states[i] += states[i][k]; seen_animations[i] += animations[i][k]; }
+	if (getenv("PROFILE")) { FILE *p = fopen(getenv("PROFILE"), "w"); for (uint32_t i = 0; i < 0x10000; i++) if (spent[i]) fprintf(p, "%04X %llu\n", i, (unsigned long long)(spent[i] / (uint64_t)(frames - (getenv("FROM") ? atol(getenv("FROM")) : 0)))); fclose(p); }
+	printf("frames a ring of the sound was dry: %ld %ld, the tunes' %ld\n", late[0], late[1], late[2]);
+	printf("%ld frames, seed %s: no stop; hits taken by Homer %ld, Bart %ld, goons %ld; goons gone %ld; Homer's lives lost %ld; states %d %d %d, animations %d %d %d; work %.0f clocks mean, %llu most (a frame's picture has 295,056), %ld over; NMI's DMA %u bytes at most; a player out of the picture %ld times\n",
+		frames, argv[4], hits[0], hits[1], hits[2], beaten, lost, seen_states[0], seen_states[1], seen_states[2], seen_animations[0], seen_animations[1], seen_animations[2], (double)total / (double)frames, (unsigned long long)most, over, dma_most, outside);
+	printf("  the SA-1's part %.0f clocks mean, %llu most\n", (double)busy_all / (double)frames, (unsigned long long)busy_top);
+	printf("  goons that came, by type:"); for (int i = 0; i < 256; i++) if (came[i]) printf(" %d: %ld", i, came[i]);
+	printf("; at once:"); for (int i = 0; i < 9; i++) if (at_once[i]) printf(" %d: %ld (%.0f clocks)", i, at_once[i], i ? (double)work_of[i] / (double)at_once[i] : 0.0);
+	printf("\n  frames with a missile %ld, with a spark %ld; sprites %d at most, %d on a line at most, over 17 in %ld frames; frames of an object that waited for their cells %ld; camera %d\n", thrown, sparks, sprites, across, crowded, waits, (int)word(at_camera));
+	return 0;
+}

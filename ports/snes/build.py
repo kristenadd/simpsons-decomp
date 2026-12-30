@@ -2,9 +2,10 @@
 Name:        build.py
 Description: builds the Super Nintendo port: the data from the ROM set (convert.py), the program (ca65), the cartridge
 
-Usage: python ports/snes/build.py [--demo] [--meter] [--tune] [--no-check] [--quick] [--sound]
+Usage: python ports/snes/build.py [--demo] [--meter] [--tune] [--no-check] [--quick] [--sound] [--fewer-npcs] [--hold-goons[=N]]
 Writes build/snes/simpsons.sfc (with --demo, simpsons_demo.sfc, whose pads are demo.inc's; with --meter, _meter.sfc, whose screen is dark from the line where a frame's work ends). --tune (_tune)
-has the music alone, to compare it with the arcade's. --no-check
+has the music alone, to compare it with the arcade's. --fewer-npcs (_fewer_npcs) leaves the stage's passers-by out and
+--hold-goons (_hold_goons) keeps goons beside the screen while N, or 2, are on it: fewer sprites on a line. --no-check
 leaves out the check of the translated code against the captures (translate/make.py). --quick takes the translated code
 and the data as the last build left them: the console's own program alone is new; --sound makes the sound's data again too.
 Needs build/bin/kref too.
@@ -59,7 +60,9 @@ def make_sound():
 
 
 def main():
-    options = [option for option in ("demo", "meter", "tune") if f"--{option}" in sys.argv[1:]]
+    options = [option for option in ("demo", "meter", "tune", "fewer-npcs", "hold-goons")
+               if any(argument.split("=")[0] == f"--{option}" for argument in sys.argv[1:])]
+    goons = next((argument.split("=")[1] for argument in sys.argv[1:] if argument.startswith("--hold-goons=")), "2")
     DATA.mkdir(parents=True, exist_ok=True)
     if "--quick" not in sys.argv:
         make_data()
@@ -90,9 +93,11 @@ def main():
         "@SEGMENTS@", "\n".join(segments)).replace("@WINDOW@", translate.segments(False, "CODE3")).replace(
         "@FIXED@", translate.segments(True, "CODE2"))
     (OUT / "lorom.cfg").write_text(config)
+    options = [option.replace("-", "_") for option in options]
     name = "_".join(["simpsons"] + options)
     defines = [f"ROM_SIZE={5 + total.bit_length() - 1}", f"SOUND_IMAGE={0xC00000 + (sound_at << 15)}",
-               f"SOUND_ROM={0xC10000 + (sound_at << 15)}"] + [f"{option.upper()}=1" for option in options]
+               f"SOUND_ROM={0xC10000 + (sound_at << 15)}"] + [
+        f"{option.upper()}={goons if option == 'hold_goons' else 1}" for option in options]
     subprocess.run(["ca65", "-g", "-I", str(DATA), "-I", str(HERE), "--bin-include-dir", str(DATA)]
                    + [part for define in defines for part in ("-D", define)]
                    + ["-o", str(OUT / f"{name}.o"), str(HERE / "main.s")], check=True)

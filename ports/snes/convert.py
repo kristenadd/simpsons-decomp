@@ -62,9 +62,12 @@ PLAY_FRAME = 2142           # of tests/controls/simpsons2p/stage1.txt: the play'
 BOSS_FRAME, END_FRAME = 7400, 10900     # and the boss's, and the closing scene's
 TITLE_FRAMES = range(1606, 1794)        # of start.txt: the title card
 HUD_FRAME = 1998            # and the status bars
+# who only stands about, of the stage's list 1: the bystanders at the fence. build.py --fewer-npcs
+# leaves them out (not the kid in sunglasses, 2A: he opens the video arcade's door); fight.s does not draw the woman in the restaurant then (she works its door). The girl with the food stays
+PASSERS_BY = 0x29,
 SPAWNS_FROM = 0x65CD        # the stage's list, in the bank 27's window (its RAM's 4873 at the start)
 # what is drawn in the layers rather than with sprites (main.s): the police car, which nothing moves, in layer B; the
-# fire station's shutter in A
+# fire station's shutter too, so that who is behind them can be drawn between the layers
 CAR, SHUTTER, LIGHTS, BALLOON = (0x0F, 0x00), (0x0F, 0x17), (0x0F, 0x11), (0x0F, 0x12)
 STREET_SCENERY = (*range(0x06, 0x11), 0x14, 0x15)        # (the doors and fences, animations of the character 0F)
 CAR_AT = 975, 218           # on the street, as the stage's list puts it
@@ -272,9 +275,17 @@ def street(cartridge, walk, image, tiles, region, colours):
     layers, floors = {}, {}
     for which in "ab":
         layers[which], floors[which] = layer(walk, image, tiles, which, colours)
+    # nothing else is in layer B there, so who is behind the car is drawn behind the layer (main.s, behind_the_car)
+    car = [place for own in animation_frame(image, region, *CAR).values() for place in own]
+    left, right = (edge(x for x, _ in car) + CAR_AT[0] for edge in (min, max))
+    top, bottom = (edge(y for _, y in car) + CAR_AT[1] for edge in (min, max))
+    if any(any(colours_of(cell) for cell in column[(top - 15) // 8:bottom // 8 + 1])
+           for column in layers["b"][(left - 15) // 8:(right + 15) // 8 + 1]):
+        raise SystemExit("layer B has more than the police car where it is")
+    cartridge.names += [f"CAR_LEFT = {left}", f"CAR_WIDTH = {right - left + 1}", f"CAR_TOP = {top}", f"CAR_Y = {CAR_AT[1]}"]
     paint(layers["b"], animation_frame(image, region, *CAR), colours, *CAR_AT)
-    # the fire station's shutter: closed in the map, and what is behind it brought too
-    behind = [[layers["a"][column][row] for row in SHUTTER_ROWS] for column in SHUTTER_COLUMNS]
+    # the fire station's shutter: closed in the map, and the layer without it brought too
+    behind = [[layers["b"][column][row] for row in SHUTTER_ROWS] for column in SHUTTER_COLUMNS]
     shutter = [[(0,) * 8] * 8 for _ in range(4)]
     own = animation_frame(image, region, *SHUTTER)
     (palette, pixels), = own.items()
@@ -283,7 +294,9 @@ def street(cartridge, walk, image, tiles, region, colours):
                            for x in range(8)) for y in range(8)) for row in range(2) for column in range(2)]
     for column in SHUTTER_COLUMNS:
         for row in SHUTTER_ROWS:
-            layers["a"][column][row] = shutter[2 * ((row - SHUTTER_ROWS[0]) & 1) + ((column - SHUTTER_COLUMNS[0]) & 1)]
+            down = shutter[2 * ((row - SHUTTER_ROWS[0]) & 1) + ((column - SHUTTER_COLUMNS[0]) & 1)]
+            layers["b"][column][row] = tuple(tuple(over or under for over, under in zip(*rows))
+                                             for rows in zip(layers["b"][column][row], down))
     # colours that cannot be told apart are one
     near = {}
     for colour in sorted({colour for columns in [*layers.values(), behind] for column in columns for cell in column
@@ -311,10 +324,10 @@ def street(cartridge, walk, image, tiles, region, colours):
         return made[cell]
     also = {column: [tile(cell)[0] for cell in cells] for column, cells in zip(SHUTTER_COLUMNS, behind)}
     slots = {which: stream(cartridge, which, [[tile(cell) for cell in column] for column in columns],
-                           also if which == "a" else {}) for which, columns in layers.items()}
+                           also if which == "b" else {}) for which, columns in layers.items()}
     # the shutter's rows as they are once it has gone up: a row after the other
     cartridge.name("shutter_behind", words([
-        map_word("a", slots["a"][column][tile(cells[row])[0]], tile(cells[row])[1])
+        map_word("b", slots["b"][column][tile(cells[row])[0]], tile(cells[row])[1])
         for row in range(len(SHUTTER_ROWS)) for column, cells in zip(SHUTTER_COLUMNS, behind)]))
     for which, floor in floors.items():
         (OUT / f"floor_{which}.bin").write_bytes(b"".join(floor))
@@ -748,6 +761,8 @@ def start(cartridge, image):
     while image[end] != 0xFF:
         end += 8
     lists = image[at:end + 1]
+    without = b"".join(lists[entry:entry + 8] for entry in range(0, len(lists) - 1, 8)
+                       if not (lists[entry + 4] == 4 and lists[entry + 7] in PASSERS_BY)) + lists[-1:]
     # what an object's own tables are, where this console's window has them
     for at in range(0xA40, 0x16A0, 0x60):
         if ram[at] < 2:
@@ -765,11 +780,13 @@ def start(cartridge, image):
     cartridge.name("arcade_ram", bytes(ram))
     cartridge.name("arcade_spare_ram", spare)
     cartridge.name("spawn_list", bytes(lists))
+    cartridge.name("spawn_list_fewer", without)
     print(f"the stage puts in {(len(lists) - 1) // 8} objects")
 
     def word(address):
         return ram[address - 0x4000] << 8 | ram[address - 0x3FFF]
-    return [f"START_CAMERA = {word(0x48AC) + 32}", f"START_HEIGHT = {word(0x48B2)}", f"SPAWN_BYTES = {len(lists)}"]
+    return [f"START_CAMERA = {word(0x48AC) + 32}", f"START_HEIGHT = {word(0x48B2)}", f"SPAWN_BYTES = {len(lists)}",
+            f"SPAWN_BYTES_FEWER = {len(without)}"]
 
 
 def palette_ram(frame):

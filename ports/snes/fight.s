@@ -32,6 +32,13 @@ PLAYER_COUNT = $57
 SCENE_RUNNING = $72
 BOSS_ARRIVED = $7C
 STAGE_PART = $80
+.ifdef HOLD_GOONS                   ; build.py --hold-goons: with this many on the screen, the others wait beside it
+GOONS       = 8                 ; the arcade's enemies, from 4F80
+GOONS_SHOWN = HOLD_GOONS
+GOON_WAITS  = 600               ; the frames one waits at most, so that nothing depends on it
+SEEN_LEFT   = 96 - 48           ; the arcade's x of what can be on the screen, with room for a goon's arms and feet
+SEEN_WIDTH  = 256 + 2 * 48
+.endif
 PHASE_OPENING = 3
 PHASE_PLAY = 4
 PHASE_OVER = 5
@@ -78,6 +85,13 @@ slot_shown:     .res 2 * SLOTS      ; the frame each object is at, on the screen
 slot_shown_bank: .res 2 * SLOTS
 left_edge:      .res 2
 right_edge:     .res 2
+.ifdef HOLD_GOONS
+goon_held:      .res 2 * GOONS  ; the flags of one that waits off the screen, or 0
+goon_waits:     .res 2 * GOONS  ; the frames it has waited
+goon_across:    .res 2 * GOONS  ; its speeds
+goon_down:      .res 2 * GOONS
+goons_seen:     .res 2
+.endif
 
 ; the word of the accumulator to the arcade's: high byte first
 .macro ARCADE_WORD place
@@ -97,10 +111,17 @@ start_fight:
     ldy #$6000
     lda #$1FFF
     mvn #^WINDOW_START, #$40
+.ifdef FEWER_NPCS
+    ldx #.loword(spawn_list_fewer)
+    ldy #SPAWNS
+    lda #SPAWN_BYTES_FEWER - 1
+    mvn #^spawn_list_fewer, #$40
+.else
     ldx #.loword(spawn_list)
     ldy #SPAWNS
     lda #SPAWN_BYTES - 1
     mvn #^spawn_list, #$40
+.endif
     ldx #.loword(arcade_ram)
     ldy #$4000
     lda #$1FFF
@@ -130,6 +151,14 @@ start_fight:
     sta a:$4902                 ; the sounds asked for before are not this stage's
     lda #CREDITS
     sta a:seat_credits - ON_SA1
+.ifdef HOLD_GOONS
+    ldx #2 * GOONS - 2
+:   stz a:goon_held,x
+    stz a:goon_waits,x
+    dex
+    dex
+    bpl :-
+.endif
     ; the floor
     lda #.loword((START_CAMERA - 32) / 8 - 4)
     sta ring_next
@@ -235,7 +264,13 @@ play:
     jsl collisions_far
     jsl spawn_far
     jsl scenery_far
+.ifdef HOLD_GOONS
+    jsr hold_goons
+.endif
     jsl enemies_update_far
+.ifdef HOLD_GOONS
+    jsr stop_goons
+.endif
     jsl children_far
     jsl events_far
     jsl players_update_far
@@ -264,6 +299,9 @@ moved:
     BYTE_A
     jsl objects_move_far
     WORD_A
+.ifdef HOLD_GOONS
+    jsr free_goons
+.endif
     lda <PHASE
     and #$00FF
     cmp #PHASE_PLAY
@@ -288,6 +326,140 @@ moved:
 :
 stands_still:
     jmp show_state
+
+.ifdef HOLD_GOONS
+; the console shows 17 cells on a line wherever they are on it, so with enough goons on the screen the ones beside it stay
+; there: for this frame's enemies_update they are not in, and they do not move. Entered with 8 bits
+hold_goons:
+    WORD_A
+    stz a:goons_seen
+    ldx #$4F80
+@count:
+    lda a:$0000,x
+    bit #$0080
+    beq :+
+    lda a:$000C,x
+    xba
+    sec
+    sbc #SEEN_LEFT
+    cmp #SEEN_WIDTH
+    bcs :+
+    inc a:goons_seen
+:   txa
+    clc
+    adc #$0060
+    tax
+    cpx #$4F80 + GOONS * $60
+    bcc @count
+    ldx #$4F80
+    ldy #$0000
+@goon:
+    lda #$0000
+    sta a:goon_held,y
+    lda a:$0000,x
+    bit #$0080
+    beq @away
+    lda a:$000C,x
+    xba
+    sec
+    sbc #SEEN_LEFT
+    cmp #SEEN_WIDTH
+    bcc @away
+    lda a:goons_seen
+    cmp #GOONS_SHOWN
+    bcc @next
+    lda <STAGE_PART             ; (the boss has the street to himself)
+    and #$00FF
+    bne @next
+    lda a:$0016,x               ; on the floor
+    cmp a:$005C,x
+    bne @next
+    lda a:goon_waits,y
+    cmp #GOON_WAITS
+    bcs @next
+    inc a
+    sta a:goon_waits,y
+    lda a:$0000,x
+    sta a:goon_held,y
+    and #$FF00
+    ora #$0001                  ; neither in nor a free place
+    sta a:$0000,x
+    bra @next
+@away:
+    lda #$0000
+    sta a:goon_waits,y
+@next:
+    txa
+    clc
+    adc #$0060
+    tax
+    iny
+    iny
+    cpy #2 * GOONS
+    bcc @goon
+    BYTE_A
+    rts
+
+; back in, counted as enemies_update counts, and still. Entered with 8 bits
+stop_goons:
+    .a8
+    WORD_A
+    ldx #$4F80
+    ldy #$0000
+@goon:
+    lda a:goon_held,y
+    beq @next
+    sta a:$0000,x
+    lda a:$000F,x
+    sta a:goon_across,y
+    lda a:$0014,x
+    sta a:goon_down,y
+    stz a:$000F,x
+    stz a:$0014,x
+    BYTE_A
+    lda a:$0042,x
+    bmi :+
+    inc a:$3F76
+:   lda a:$0057,x
+    bne :+
+    inc a:$3F83
+:   WORD_A
+@next:
+    txa
+    clc
+    adc #$0060
+    tax
+    iny
+    iny
+    cpy #2 * GOONS
+    bcc @goon
+    BYTE_A
+    rts
+
+free_goons:
+    .a16
+    ldx #$4F80
+    ldy #$0000
+@goon:
+    lda a:goon_held,y
+    beq @next
+    lda a:goon_across,y
+    sta a:$000F,x
+    lda a:goon_down,y
+    sta a:$0014,x
+    lda #$0000
+    sta a:goon_held,y
+@next:
+    txa
+    clc
+    adc #$0060
+    tax
+    iny
+    iny
+    cpy #2 * GOONS
+    bcc @goon
+    rts
+.endif
 
 ; the phases before and after the play
 scenes:
@@ -606,6 +778,11 @@ show_objects:
     beq @balloon
     cmp #$170F
     beq @shutter
+.ifdef FEWER_NPCS
+    and #$00FF                  ; the woman in the restaurant: there, for her door is hers, but not drawn
+    cmp #$0087
+    beq @painted
+.endif
     jmp @drawn
 @lights:
     lda #$0001

@@ -45,6 +45,7 @@ BLOCKS_WITH_COLUMN = 5      ; and with a column of the street
 HUD_Y         = 4           ; the status bars' first line
 FACES_OAM     = 4 * 8       ; the sprites' list, the faces' part
 SHUTTER_ROWS  = 16
+CAR_REACH     = 80          ; how far from its middle an object goes, at most
 SHUTTER_BOTTOM = 136        ; where the fire station's shutter ends on the street, closed
 ; what the SA-1 is asked for
 JOB_FRAME     = 1
@@ -64,6 +65,9 @@ work:           .res 2
 work_2:         .res 2
 oam_at:         .res 2
 sort_last:      .res 2
+behind_car:     .res 2      ; the object's first place in oam if it is behind the police car, or FFFF
+car_left:       .res 2      ; where a cell begins to touch the car, on the screen
+car_top:        .res 2
 drawn:          .res 2
 high_bits:      .res 2
 pads:           .res 4
@@ -1307,7 +1311,21 @@ draw_object:
     sec
     sbc camera_y
     sta draw_y
-    lda slot_flip,x
+    lda #$FFFF
+    sta behind_car
+    lda slot_y,x
+    cmp #CAR_Y
+    bcs :+
+    cmp #CAR_TOP - 15           ; (farther than that its feet are above the car)
+    bcc :+
+    lda slot_x,x
+    sec
+    sbc #CAR_LEFT - CAR_REACH
+    cmp #CAR_WIDTH + 2 * CAR_REACH
+    bcs :+
+    lda oam_at
+    sta behind_car
+:   lda slot_flip,x
     sta draw_attributes
     phx
     txa
@@ -1360,6 +1378,53 @@ object_end:
     stx oam_at
 object_done:
     plb
+    lda behind_car
+    bpl behind_the_car
+    rts
+
+; the police car is in layer B, the street under it in A: the cells of who stands farther than it that touch it go
+; between the two layers. The others stay before both, for the walls above are in B too
+behind_the_car:
+    .a16
+    tax
+    lda #CAR_LEFT - 15 - 1      ; (C is clear where it is used)
+    sec
+    sbc camera_x
+    sta car_left
+    lda #CAR_TOP - 15
+    sec
+    sbc camera_y
+    xba
+    sta car_top                 ; (as oam has it, in the high byte)
+    cpx oam_at
+    bcs @done
+@cell:
+    lda oam,x
+    cmp car_top
+    bcc @next
+    cmp #$F000                  ; (over the top of the screen)
+    bcs @next
+    and #$00FF
+    sbc car_left
+    cmp #CAR_WIDTH + 15
+    bcc @behind
+    bit car_left                ; over the left side, as the car?
+    bpl @next
+    sbc #$0100
+    cmp #CAR_WIDTH + 15
+    bcs @next
+@behind:
+    lda oam + 2,x
+    and #$EFFF
+    sta oam + 2,x
+@next:
+    inx
+    inx
+    inx
+    inx
+    cpx oam_at
+    bcc @cell
+@done:
     rts
 
 ; the ninth bit of the x of the sprite X (its place in oam)
@@ -2032,7 +2097,7 @@ copy_others:
     asl
     asl
     asl
-    adc #LAYER_A_MAP + 2
+    adc #LAYER_B_MAP + 2
     sta $2116
     lda #40
     sta $4305

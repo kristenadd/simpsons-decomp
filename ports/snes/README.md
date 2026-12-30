@@ -13,6 +13,8 @@ translated to the 65816; it runs on an SA-1, the coprocessor in the cartridge, w
     python ports/snes/build.py --quick --sound  # and the sound converted again
     python ports/snes/build.py --tune       # the music alone, no effects
     python ports/snes/build.py --meter      # the screen goes dark on the line where a frame's work ends
+    python ports/snes/build.py --fewer-npcs # without the stage's passers-by: fewer sprites go missing (simpsons_fewer_npcs.sfc)
+    python ports/snes/build.py --hold-goons # an experiment: with 2 goons on the screen (=N: N) the others wait beside it
 
 It needs cc65 (`ca65`, `ld65`), the ROM sets in `rom/` and the project built (`build/bin/kref`). The cartridge holds game data, so it stays in `build/`.
 
@@ -35,6 +37,14 @@ Not as the arcade:
 - The picture is 256 pixels wide, not 320. The camera follows the player ahead and never leaves the one behind.
 - Shadows are solid, and a player's portrait does not flash at a hit.
 - Over 17 cells on a line the console leaves some out: with five goons close together, slivers of them go missing.
+  `--fewer-npcs` leaves out the bystanders at the fence and does not draw the woman in the restaurant (she stays, for she
+  works its door; so does the kid in sunglasses, who opens the video arcade's). Six bot playthroughs up to the boss, with
+  the same hits with and without them: 22.1 % of the frames were past the limit, 15.6 % without, and 53 % fewer lines of
+  cells were lost. `--hold-goons` alone showed no gain over three playthroughs (17.9 % against 19.4 %, as many lines
+  lost); with both flags, 11.5 % of the frames and 22 % fewer lines than `--fewer-npcs` alone, which may be chance, for the
+  fights go differently. Both are off by default.
+- The parked police car and the garage's shutter are in the layers, not sprites. Sprites of who stands behind the car go
+  behind its layer, and the shutter is in the front layer, so that it hides the firefighters until it has risen.
 - In a frame where the goon holds a player, the goon alone is taken from the goon's sprites; the player is drawn apart.
 - The striker and the shovel goon (types 12 and 13) come at the higher levels only (from 4; two players start at 2) and
   are not translated.
@@ -190,8 +200,8 @@ constants in code that runs, 24 were caught.
   for the goons instead, and `FILE` gets what they press (`demo.inc` is one). This cartridge has run 3.4 million frames at
   random and 75,600 of the bot's (14 seeds) without a stop.
 
-**Speed.** With the SA-1 the console's part of a frame takes 195,000 clocks on average over the scripted playthrough of the whole
-stage, of the 295,000 of the picture; the SA-1's takes 58,000. 37 of its 8,400 frames go past, so a picture is shown twice. Eighteen runs of random play, 9,000 to 20,000
+**Speed.** With the SA-1 the console's part of a frame takes 198,000 clocks on average over the scripted playthrough of the whole
+stage, of the 295,000 of the picture; the SA-1's takes 58,000. 38 of its 8,400 frames go past, so a picture is shown twice. Eighteen runs of random play, 9,000 to 20,000
 frames each, had no stop, and no sound ran out of data.
 A goon's update takes about 9,800 clocks on average and 22,700 at most, 2.8 % and 6.5 % of a frame. The
 estimate gave 8,089 tuned and 11,200 mechanical, so the translator is some 1.2 times the tuned price: better than

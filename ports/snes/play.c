@@ -1,6 +1,7 @@
 /* play: runs a cartridge of the port without a picture, thousands of frames a second, with pads pressed at random, and
    looks for what must not happen: code that is not translated (TRAPPED), a crash, a frame that takes longer than one.
    play CARTRIDGE.sfc SYMBOLS.lbl FRAMES SEED [ACTIVE: how often in 256 a button is down]
+   With FLOOR=N the floor map and the objects are printed every N frames; with CROWD=1, each frame's cells past a line's limit.
    With BOT=FILE in the environment the players go for the nearest goon and hit it, and what they press is written to FILE
    as main.s's demo_script has it (demo.inc is one of these); with PADS=FILE the random ones are.
    The two CPUs, the console's and the SA-1, are check.c's, run in turns by their clocks (without what they wait for each
@@ -316,11 +317,25 @@ int main(int argc, char **argv)
 		if (used > sprites) sprites = used;
 		if (widest > across) across = widest;
 		if (widest > 17) crowded++;
+		if (getenv("CROWD") && word(at_phase) == 4)     /* the lines with more than the console shows: how many cells are lost, and who is there */
+		{
+			int lost_cells = 0;
+			for (int i = 0; i < 224; i++) if (line[i] > 17) lost_cells += line[i] - 17;
+			printf("crowd %ld camera %u widest %d lost %d:", frame, word(at_camera), widest, lost_cells);
+			for (uint32_t o = 0x4B00; o < 0x56A0; o += 0x60) if (ram[o] >= 0x80) printf(" %d.%d.%d", o < 0x4D40 ? 9 : o < 0x4F80 ? 2 : o < 0x5280 ? 0 : 1, ram[o + 1], (int)arcade(o + 0xC) - 64 + (int)(ram[symbol(argv[2], "arcade_x")] | ram[symbol(argv[2], "arcade_x") + 1] << 8));
+			printf("\n");
+		}
 		for (uint32_t i = 0; i < 66; i += 2) if (word(at_wanted + i) != word(at_shown + i)) waits++;
 		/* a player's feet out of the picture */
 		for (int i = 0; i < 2; i++) { const int x = (int)(int16_t)word(at_x + 4 + 4 * (uint32_t)i) - (int)word(at_camera), y = (int)(int16_t)word(at_y + 4 + 4 * (uint32_t)i) - (int)word(at_camera + 2); if (ram[object[i]] >= 2 && (x < 0 || x > 255 || y > 224)) outside++; }
 		{ static uint32_t phase = 99; if (word(at_phase) != phase) { phase = word(at_phase); printf("  frame %ld: phase %u, camera %u, part %u, lives %d %d\n", frame, phase, word(at_camera), ram[0x4880], arcade(0x49E0), arcade(0x49E8)); } }
 		if (frame == frames - 1 && getenv("SOUNDS")) { for (int i = 0; i < 65536; i++) if (heard[i]) printf("%04X %ld\n", i, heard[i]); printf("\n"); }
+		if (getenv("FLOOR") && frame % atol(getenv("FLOOR")) == 0)     /* the floor's cells round the players, and the scenery */
+		{
+			printf("floor at frame %ld, scroll %04X %04X, street %u %u, camera %u %u\n", frame, iram[0xAC] << 8 | iram[0xAD], iram[0xB2] << 8 | iram[0xB3], ram[symbol(argv[2], "arcade_x")] | ram[symbol(argv[2], "arcade_x") + 1] << 8, ram[symbol(argv[2], "arcade_y")] | ram[symbol(argv[2], "arcade_y") + 1] << 8, word(at_camera), word(at_camera + 2));
+			for (uint32_t row = 0; row < 32; row++) { printf("  "); for (uint32_t column = 0; column < 64; column++) printf("%02X", ram[0x4000 + row * 64 + column]); printf("\n"); }
+			for (uint32_t o = 0x4A40; o < 0x56A0; o += 0x60) if (ram[o]) printf("  %04X: flags %02X type %d character %02X anim %02X state %02X x %04X y %04X z %04X floor %04X attributes %02X\n", o, ram[o], ram[o + 1], ram[o + 4], ram[o + 5], ram[o + 0x30], arcade(o + 0xC), arcade(o + 0x11), arcade(o + 0x16), arcade(o + 0x18), ram[o + 9]);
+		}
 		if (getenv("AT") && atol(getenv("AT")) == frame)      /* what there is to draw, and the sprites */
 		{
 			for (uint32_t i = 0; i < 66; i += 2) if (word(at_wanted + i) || word(at_shown + i))

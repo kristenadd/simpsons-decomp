@@ -46,7 +46,17 @@ EFFECT_RATE, TUNE_RATE = driver.EFFECT_RATE, driver.MUSIC_RATE
 VOICE_GROUPS = (0x00, 0x04, 0x08, 0x0C, 0x10, 0x14, 0x18, 0x1C, 0x20, 0x24, 0x28, 0x2C)
 EFFECTS = [0x0700, 0x0900, 0x0C01, 0x1600, 0x1700, 0x1800, 0x1900, 0x1A00, 0x1B00, 0x1C00, 0x1D00, 0x2200, 0x2401] + [
     0x3F00 + group + who for group in VOICE_GROUPS for who in (1, 2)] + [
-    0x4600, 0x4800, 0x4A00, 0x5400, 0x6000, 0x6100, 0x6300, 0x6400, 0x6600, 0x6700, 0x6800, 0x6900, 0x6C00]
+    0x3901, 0x4300, 0x4400, 0x4500, 0x4600, 0x4800, 0x4A00, 0x5400, 0x6000, 0x6100, 0x6300, 0x6400, 0x6600, 0x6700, 0x6800, 0x6900, 0x6C00]
+# the attract mode's: the family's song, as a sample like the tunes, and its effects. They are with its screens in the cartridge
+TUNES[0x8000] = 43.4
+# and the two characters' that stage 1's first pick has not: in the banks before them
+EFFECTS += [0x3F00 + group + who for group in VOICE_GROUPS for who in (0, 3)] + [0x0501]
+PICKED = EFFECTS[-2 * len(VOICE_GROUPS) - 1:] + [0x9200, 0x9600]        # (and two tunes, for the room)
+# the story's between the select screen and the title card (story.s): its tune is with the players' choice
+TUNES[0x9100] = 15
+EFFECTS += [0x0101, 0x5900, 0x6F00]
+STORY = (0x9100,)
+REEL = (0x8000, 0x4300, 0x4400, 0x4500)
 CARRIERS = {0: (3,), 1: (3,), 2: (3,), 3: (3,), 4: (2, 3), 5: (1, 2, 3), 6: (1, 2, 3), 7: (0, 1, 2, 3)}
 PAN = {0: (0, 0), 1: (1, 0.25), 2: (0.25, 1), 3: (0.8, 0.8)}
 SEMITONE = {0: 0, 1: 1, 2: 2, 4: 3, 5: 4, 6: 5, 8: 6, 9: 7, 10: 8, 12: 9, 13: 10, 14: 11}
@@ -472,7 +482,7 @@ def main():
     for instrument in [found for zones in fm.values() for _, found in zones] + list(pcm.values()):
         name = instrument["name"]
         places[name] = image.add_sample(made[name][1], instrument["loop"], instrument["adsr"])
-    rom = Rom()
+    rom, reel, picked, story = Rom(), Rom(), Rom(), Rom()
     table = []
     for command, (played, period) in songs.items():
         head, body, dropped = song_events(played, period, SONGS[command][2], fm, pcm, places, made)
@@ -482,15 +492,16 @@ def main():
     for command, (rate, count, loop, high) in pieces.items():
         gain, data = made[f"{command:04X}"]
         data += bytes(-len(data) % 48)
+        home = story if command in STORY else reel if command in REEL else picked if command in PICKED else rom
         number, which = command >> 8, command & 255
         if command in TUNES:
             data = bytearray(data)
             if loop:
                 data[-9] &= 0xFC
-            place, turn = rom.add(bytes(data)), loop // 16 * 9
+            place, turn = home.add(bytes(data)), loop // 16 * 9
             kind, priority = 3, 0
         else:
-            place, turn = rom.add(data), 0
+            place, turn = home.add(data), 0
             if number < 0x38:
                 kind, priority = 1, tables["effect_priorities"][number]
             elif number == 0x3F:
@@ -501,13 +512,17 @@ def main():
         table.append((command, kind, priority, len(data), place, turn, round(rate / RATE * 4096), volume, math.ceil(count / rate * 60)))
     (OUT / "sound_image.bin").write_bytes(image.bytes())
     (OUT / "sound_rom.bin").write_bytes(rom.bytes())
+    (OUT / "sound_reel.bin").write_bytes(reel.bytes())
+    (OUT / "sound_picked.bin").write_bytes(picked.bytes())
+    (OUT / "sound_story.bin").write_bytes(story.bytes())
     lines = [f"SOUND_ROM_BYTES = {len(rom.bytes())}", f"SOUND_IMAGE_BYTES = {len(image.bytes())}", f"SOUND_DRIVER_AT = {driver.START}", f"SOUND_SAMPLES_AT = {driver.SAMPLES}",
              f"SOUND_DRIVER_BYTES = {image.program_bytes}", "sound_table:",
              "; the command, its kind and priority, its pieces of 48 bytes, where it is, where it goes on (pieces of the turn, 0: it ends), pitch, volume, frames"]
     for command, kind, priority, size, offset, turn, pitch, volume, frames in sorted(table, key=lambda row: row[1]):
+        base = "SOUND_STORY" if command in STORY else "SOUND_REEL" if command in REEL else "SOUND_PICKED" if command in PICKED else "SOUND_ROM"
         place, again = rom.place(offset), rom.place(offset + size - turn)
         lines.append(f"    .word ${command >> 8 | (command & 255) << 8:04X}, ${priority << 8 | kind:04X}, {size // 48}, ${place & 0xFFFF:04X}, "
-                     f".loword(^SOUND_ROM + {place >> 16}), ${again & 0xFFFF:04X}, .loword(^SOUND_ROM + {again >> 16}), {turn // 48}, "
+                     f".loword(^{base} + {place >> 16}), ${again & 0xFFFF:04X}, .loword(^{base} + {again >> 16}), {turn // 48}, "
                      f"${pitch:04X}, {volume}, {min(frames, 32767)}")
     # each command's row (from 1, 0 none), and each of the group 3F's
     rows = {command: number for number, (command, *_) in enumerate(sorted(table, key=lambda row: row[1]), 1)}
@@ -515,7 +530,7 @@ def main():
                           ("sound_by_which", [rows.get(0x3F00 | which, 0) for which in range(64)])):
         lines += [f"{name}:"] + ["    .byte " + ", ".join(map(str, numbers[at:at + 32])) for at in range(0, len(numbers), 32)]
     (OUT / "sound.inc").write_text("\n".join(lines) + "\n")
-    print(f"sound: {len(image.bytes())} bytes of audio RAM, {len(rom.data) // 1024} KB handed over")
+    print(f"sound: {len(image.bytes())} bytes of audio RAM, {len(rom.data) // 1024} KB handed over, {len(reel.data) // 1024} KB with the attract mode, {len(picked.data) // 1024} KB of Marge's and Lisa's")
     for instrument in sorted([found for zones in fm.values() for _, found in zones] + list(pcm.values()), key=lambda one: -len(made[one["name"]][1])):
         print(f"  {instrument['name']}: {len(made[instrument['name']][1])} bytes, {instrument['uses']} notes, {instrument}")
 

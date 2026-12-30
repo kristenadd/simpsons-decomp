@@ -17,9 +17,9 @@ SETS = {
     "fireman": (0x90, {7, 11}, None),
     "spark": (0x0E, None, None),
     "sign": (0xB1, None, None),
-    # the opening's crowd and the closing scene; Marge's set has the balloon "1P" (4F), Homer's own "2P"
-    "marge": (0x00, None, {0x00, 0x01, 0x02, 0x0E, 0x1E, 0x1F, 0x36, 0x39, 0x3F, 0x4F}),
-    "lisa": (0x03, None, {0x00, 0x01, 0x1E}),
+    "marge": (0x00, None, None),
+    "lisa": (0x03, None, None),
+    # the opening's crowd and the closing scene
     "smithers": (0x9C, None, {0x01, 0x07}),
     "passers_by": (0xC9, None, None),
     "skater": (0xCA, None, None),
@@ -40,12 +40,28 @@ SETS = {
     "wrestler": (0x94, None, None),
 }
 
+# the select screen's faces, by character, and the players' hands: the console shows them itself (select.s)
+SELECT = {
+    "face_marge": (0x0A, None, {0x0A, 0x0B, *range(0x11, 0x17)}),
+    "face_homer": (0x0B, None, {0x0A, 0x0B, *range(0x11, 0x17)}),
+    "face_bart": (0x0C, None, {0x0A, 0x0B, *range(0x11, 0x17)}),
+    "face_lisa": (0x0D, None, {0x0A, 0x0B, *range(0x11, 0x17)}),
+    "hands": (0xC8, None, {0, 1}),
+}
+
+# what the story's first shot (story.s) has besides: Marge with Maggie, Smithers as he leaves the store, its door
+STORY = {
+    "marge_maggie": (0x11, None, {0x02}),
+    "smithers_story": (0x9C, None, {0x00, 0x0A, 0x0D}),
+    "story_door": (0x0E, None, {0x28}),
+}
+
 
 def read(image, name, character=None, own=None, wanted=None):
     """(the bank's place, the window's part its list and steps are in, {place of a step's address: the sprites' place in
     the window}, {that place: count}, {a wanted animation: its steps' part}); with animations wanted, theirs alone"""
     if name is not None:
-        character, _, wanted = SETS[name]
+        character, _, wanted = {**SETS, **SELECT, **STORY}[name]
     entry = 0x7E5F3 + 2 * (character & 0x7F) if character & 0x80 else 0x7E5C9 + 2 * character
     bank = image[entry] * 0x2000
 
@@ -56,9 +72,13 @@ def read(image, name, character=None, own=None, wanted=None):
     steps, frames, parts = {}, {}, {}
     while table + 2 * number < first and number < 0x80:
         step = word(table + 2 * number)
-        if not table < step < 0x8000:       # (the list is over: what follows is a step no animation starts at)
+        if name in SELECT and 0x6000 < step < table:
+            pass                            # (another face's)
+        elif not table < step < 0x8000:     # (the list is over: what follows is a step no animation starts at)
             break
-        first, start = min(first, step), step
+        else:
+            first = min(first, step)
+        start = step
         while not image[bank + step - 0x6000] & 0x80:
             shown = word(step + 2)
             if wanted is None or number in wanted:

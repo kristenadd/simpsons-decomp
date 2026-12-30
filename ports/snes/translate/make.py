@@ -115,9 +115,9 @@ def routine(capture):
 # sprites borrows a spare object's on the arcade and marks it (55E0...: 1); this console's sprites are no object's, so
 # animate_enemy does not. What stops is another stage's: animations not converted, and moves not translated
 KNOWN = {
-    "join.animate_enemy": (3, 51),
+    "join.animate_enemy": (3, 5),
     "one_player_homer.animate_enemy": (4, 3),
-    "stage2.animate_enemy": (5, 174),
+    "stage2.animate_enemy": (5, 5),
     "stage5.shared_moves": (0, 33),
 }
 

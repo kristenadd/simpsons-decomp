@@ -1,14 +1,16 @@
 # The Super Nintendo port
 
-Stage 1, whole, for two players: the title card, the opening, the street with its goons and scenery, the boss, the closing
+The attract mode, the select screen with all four characters, and stage 1, whole, for two players: the title card, the opening, the street with its goons and scenery, the boss, the closing
 scene, continue and game over, with music and effects. The other stages and the bonus rounds are not here: after the closing
-scene the stage begins again. The players, the enemies, the scenery, the boss and the scenes are the arcade's own code,
+scene the attract mode begins again. The players, the enemies, the scenery, the boss and the scenes are the arcade's own code,
 translated to the 65816; it runs on an SA-1, the coprocessor in the cartridge, while the console draws. It is made from the
 2 players World version (`simpsons2p`). It has run in an emulator (mednafen's snes_faust) and in `play.c`, not on a console.
 
     python tools/extract_assets.py --set simpsons2p --version-of assets
     python ports/snes/build.py              # build/snes/simpsons.sfc
-    python ports/snes/build.py --demo       # the same with its pads scripted (demo.inc)
+    python ports/snes/build.py --demo       # straight to the stage, Bart and Homer, with its pads scripted (demo.inc)
+    python ports/snes/build.py --picked=03  # straight to the stage: 1P Marge, 2P Lisa (0 Marge, 1 Homer, 2 Bart, 3 Lisa, 4 nobody)
+    python ports/snes/build.py --pads=FILE  # from the select screen on, with FILE's pads (as demo.inc's)
     python ports/snes/build.py --quick      # main.s and fight.s alone are new; the rest as the last build left it
     python ports/snes/build.py --quick --sound  # and the sound converted again
     python ports/snes/build.py --tune       # the music alone, no effects
@@ -20,20 +22,39 @@ It needs cc65 (`ca65`, `ld65`), the ROM sets in `rom/` and the project built (`b
 
 ## What runs
 
+- The attract mode, round and round: the opening with the family, a game that plays itself (Bart and Homer, demo.inc's
+  pads), the title, the ranking. Start shows the title's PRESS START, and start again the select screen.
+- The select screen: 1P begins on Marge, 2P on the next one free, or on Lisa if alone; left and right change, any button (or start) takes.
+  The other can come in with start until the first has gone on. After 10 seconds the character shown is taken.
+- How it began: Smithers comes out of the jewelry store, the diamond flies into Maggie's mouth, he carries her off. Any
+  button goes on to the title card.
 - The stage's phases in the arcade's order: title card, opening, play, stage over, exit, closing scene.
-- Bart on pad 1 and Homer on pad 2 (1P and 2P, as the arcade's balloons say). Y or X attacks, B or A jumps, Start joins or
-  continues.
+- Pad 1 is 1P and pad 2 is 2P, whoever they took. Y or X attacks, B or A jumps, Start joins or continues; before that, left
+  and right change the character of a seat with nobody in it.
 - Stage 1's goons where the stage's own list puts them, with the camera held until enough are beaten; the doors, street
   lamps, police car, fire station's shutter, bystanders, food and weapons; the wrestler, with his stage lights and clouds.
-- The status bars: faces, vitality, lives, points and credits, "PUSH START" and the continue's countdown; game over.
+- The status bars: faces, vitality, lives, points and credits, "PUSH START" and the continue's countdown.
+- GAME OVER in the arcade's letters, over the game that plays itself (which has effects and no music, as the arcade's) and
+  when the players are out, with the street going dark. It is in the bars' layer; an HDMA gives its two colours, line by
+  line, the arcade's glow.
 - The game's own maps, tiles, palettes, floor map, animations with their times, damage and vitality.
 - The stage's and the boss's songs, the short tunes and the effects (below).
 
 `fight.s` runs the arcade's routines in its order each frame, on the SA-1, with the arcade's RAM in the cartridge's. `main.s`
 draws what they leave: the camera, the layers, the sprites, the bars. `sound.s` hands the sound over.
 
+The attract mode's drawn screens are not run but played: `reel/` takes the project's own game apart picture by picture
+(`layers.c`) and writes the copies each vertical blank makes (`reel.cpp`); `reel.s` makes them. `select.s` is the select
+screen, written by hand. `picks.py` has the arcade begin the stage with each of the 20 pairs, for `fight.s` to begin with.
+
 Not as the arcade:
 
+- `story.s` is the scene before the title card: its first shot is the street's layers with sprites, frame by frame what the
+  arcade's objects do (convert.py's `story`), the rest a reel. The lamp post is in the bars' layer, and where a line would
+  have more sprites than the console shows, those wholly behind others are left out (`within_limits`): 51 pixels of the
+  shot are lost to it. A large new pose can be there a few frames late, and the shadows are black, not see-through.
+- The select screen's panels are 64 pixels wide, not 72, and the time left is in the player's bar (PICK).
+- The ranking is the arcade's own, always: a game's score does not get into it. PRESS START does not show the credits.
 - The picture is 256 pixels wide, not 320. The camera follows the player ahead and never leaves the one behind.
 - Shadows are solid, and a player's portrait does not flash at a hit.
 - Over 17 cells on a line the console leaves some out: with five goons close together, slivers of them go missing.
@@ -180,7 +201,7 @@ places lead to code that is not translated, and the program stops there with a r
 | `move_objects` | 1,005 | 1,005 |
 | `share_out_attackers` | 794 | 794 |
 | `story_stage_1_end`, the closing scene | 801 | 801 |
-| `animate_enemy`, the goons', the players' and the second sprites' | 15,401 | 15,161; 228 are animations not here, 12 do not borrow an object's sprites (`make.py`, KNOWN) |
+| `animate_enemy`, the goons', the players' and the second sprites' | 15,401 | 15,376; 13 are animations not here, 12 do not borrow an object's sprites (`make.py`, KNOWN) |
 | moves the goons seldom take, each alone, as any enemy calls it | 3,987 | 3,954, the other 33 stop at code not translated |
 
 The players' and collisions' rows are fourteen playthroughs; the seven of stages 2 to 8 were kept out until the
@@ -202,15 +223,20 @@ constants in code that runs, 24 were caught.
 
 **Speed.** With the SA-1 the console's part of a frame takes 198,000 clocks on average over the scripted playthrough of the whole
 stage, of the 295,000 of the picture; the SA-1's takes 58,000. 38 of its 8,400 frames go past, so a picture is shown twice. Eighteen runs of random play, 9,000 to 20,000
-frames each, had no stop, and no sound ran out of data.
+frames each, had no stop.
+
+With the characters to choose: the bot and random pads have played each of the 20 pairs to the boss, 7,000 frames each, and the
+bot 15,000, without a stop; in 19 of the 20 it beat the boss, in the other it lost. Where a frame is late already
+(both players, the boss, three sounds at once) a voice can lose its ring's next half, some 90 ms.
 A goon's update takes about 9,800 clocks on average and 22,700 at most, 2.8 % and 6.5 % of a frame. The
 estimate gave 8,089 tuned and 11,200 mechanical, so the translator is some 1.2 times the tuned price: better than
 mechanical, not yet what the table above counts on. `move_objects`, all 32 objects, takes 39,400 (11 %): worth writing by hand.
 
 ## What is left
 
-1. The other seven stages, the bonus rounds, and the attract mode, character by character: their enemies, bosses and scenes
+1. The other seven stages and the bonus rounds, character by character: their enemies, bosses and scenes
    through the translator, their maps and frames through the converter.
-2. Size: stage 1 fills most of the 4 MB, and an SA-1 cartridge takes 8 MB at most. The rest needs choosing or compressing.
+2. Size: the cartridge has the 8 MB an SA-1 can take. Stage 1 fills most of the first 4; the attract mode has 2.7 of the others,
+   Marge's and Lisa's frames and voices most of the rest. The other stages need compression, or a shorter attract mode.
 3. The other stages' songs, each with its instruments loaded with the stage.
 4. A run on a console.

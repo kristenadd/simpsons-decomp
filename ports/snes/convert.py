@@ -12,6 +12,8 @@ Everything written holds game data, so OUT_DIR is under build/ (git-ignored).
   - A character (translate/animations.py's SETS: Homer, Bart, the goons, the hit spark...): all its animations' frames,
     each one's sprites drawn together (they overlap, and a sprite cell drawn over costs the console a sprite), cut again
     a palette at a time in 16 x 16 cells where that takes the fewest, the empty ones left out.
+  - Marge's and Lisa's tiles, the select screen and the RAM that differs by who plays go to the cartridge's last megabyte
+    (class Upper).
   - What the stage puts in: the arcade's list, less its scenery, and the goons that come out of that scenery.
   - The floor: the map blocks' floor pattern (block_tile_flags), a byte an 8 x 8 cell, FF a wall.
 """
@@ -21,6 +23,7 @@ import re
 import sys
 from concurrent.futures import ProcessPoolExecutor
 from functools import lru_cache
+from itertools import combinations
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -32,8 +35,9 @@ import data_walk  # noqa: E402
 import extract_assets as extract  # noqa: E402
 import game_profile  # noqa: E402
 import simpsons_graphics as graphics  # noqa: E402
-sys.path.insert(0, str(Path(__file__).resolve().parent / "translate"))
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parent / "translate")]
 import animations  # noqa: E402
+import picks  # noqa: E402
 import translate  # noqa: E402
 from konami_cpu import analysis as konami_analysis  # noqa: E402
 
@@ -57,10 +61,15 @@ SPRITE_PALETTES = (((0, (0,)),), ((0, (1,)),), ((0, (4,)),), ((0, (7,)),), ((0, 
                    ((0, (3,)), (1, (9,)), (346, (5,))),
                    ((0, (13,)), (425, (11,)), (1250, (12,))),
                    ((0, (14, 15)), (1020, (2,)), (0xFFFF, (15,))))
+# the story's first shot has its own; those the stage's characters are in are where the stage has them. Smithers at the
+# door is shown in the palette his object says (its +9: 88), not in his sprites'
+STORY_PALETTES = tuple(((0, (number,)),) for number in (0, 1, 4, 7, 8, 3, 10))
+STORY_SAID = {9: 8}
 OPENING_FRAME = 1796        # of ports/snes/start.txt: stage 1's opening has just begun (the arcade's RAM, build.py)
 PLAY_FRAME = 2142           # of tests/controls/simpsons2p/stage1.txt: the play's palettes
 BOSS_FRAME, END_FRAME = 7400, 10900     # and the boss's, and the closing scene's
 TITLE_FRAMES = range(1606, 1794)        # of start.txt: the title card
+STORY_FRAMES, STORY_STEP = range(1494, 1668), 10       # of story_untouched.txt: the story's first shot; an object's bytes
 HUD_FRAME = 1998            # and the status bars
 # who only stands about, of the stage's list 1: the bystanders at the fence. build.py --fewer-npcs
 # leaves them out (not the kid in sunglasses, 2A: he opens the video arcade's door); fight.s does not draw the woman in the restaurant then (she works its door). The girl with the food stays
@@ -115,9 +124,17 @@ class Cartridge:
         self.banks[-1] += data
         return place
 
+    @staticmethod
+    def home(bank):
+        """The console's bank"""
+        return translate.home(bank)
+
+    def patch(self, bank, address, data):
+        self.banks[bank - 1][address - BANK:address - BANK + len(data)] = data
+
     def name(self, name, data):
         bank, address = self.add(data)
-        self.names.append(f"{name} = ${translate.home(bank):02X}{address:04X}")
+        self.names.append(f"{name} = ${self.home(bank):02X}{address:04X}")
 
     def write(self):
         for index, bank in enumerate(self.banks, 1):
@@ -126,6 +143,38 @@ class Cartridge:
         (OUT / "data.inc").write_text("\n".join(lines) + "\n", encoding="ascii")
         body = [f'.segment "BANK{index:02}"\n.incbin "bank{index:02}.bin"' for index in range(1, len(self.banks) + 1)]
         (OUT / "banks.inc").write_text("\n".join(body) + "\n", encoding="ascii")
+
+
+class Upper(Cartridge):
+    """The cartridge's last megabyte, in banks of 64 KB from E0 on while the select screen and the street show (main.s):
+    what is only there for the players' choice"""
+    FIRST, BANKS = 0xE0, 14     # (the story's tune has the last two: build.py)
+
+    def __init__(self):
+        super().__init__()
+        self.banks = [bytearray()]
+
+    def add(self, data):
+        if len(self.banks[-1]) + len(data) > 0x10000:
+            self.banks.append(bytearray())
+        if len(data) > 0x10000 or len(self.banks) > self.BANKS:
+            raise SystemExit("the cartridge's last megabyte is full")
+        place = (self.FIRST + len(self.banks) - 1, len(self.banks[-1]))
+        self.banks[-1] += data
+        return place
+
+    @staticmethod
+    def home(bank):
+        return bank
+
+    def patch(self, bank, address, data):
+        self.banks[bank - self.FIRST][address:address + len(data)] = data
+
+    def write(self):
+        (OUT / "upper.bin").write_bytes(b"".join(bytes(bank).ljust(0x10000, b"\xFF") for bank in self.banks))
+        with (OUT / "data.inc").open("a", encoding="ascii") as names:
+            names.write("\n".join(self.names) + "\n")
+        print(f"the players' choice: {sum(map(len, self.banks)) >> 10} KB of {self.BANKS * 64}")
 
 
 def layer(walk, image, tiles, which, colours):
@@ -413,14 +462,14 @@ def nearest(colour, palette):
 class SpritePalettes:
     """What the sprites' 8 palettes hold along the street, and which one a cell goes to"""
 
-    def __init__(self, colours, frames):
+    def __init__(self, colours, frames, wanted=SPRITE_PALETTES):
         """colours: the arcade's palettes' (16 each) by number; frames: those a joined palette is for, their pixels"""
         self.colours, self.places, used = colours, {}, {}
         for pixels in frames:
             for palette, own in pixels.items():
                 used.setdefault(palette, set()).update(own.values())
         self.held = {}
-        for slot, contents in enumerate(SPRITE_PALETTES):
+        for slot, contents in enumerate(wanted):
             for camera, joined in contents:
                 if len(joined) == 1:
                     own = colours[joined[0]]
@@ -487,7 +536,7 @@ def character_frames(job):
     """A character's frames: [(the sprites' place in the window, {palette: pixels})]"""
     name, image, region = job
     bank, _, _, frames, _ = animations.read(image, name)
-    own = animations.SETS[name][1]
+    own = {**animations.SETS, **animations.SELECT, **animations.STORY}[name][1]
     found = []
     for place, count in sorted(frames.items()):
         sprites = sprites_at(image, bank, place, count)
@@ -518,19 +567,28 @@ def cut_frames(job):
 FRAME = 12                  # the bytes of a frame before its cells
 
 
-def characters(cartridge, region, image, colours):
+UPPER = {"marge", "lisa", "marge_maggie", "smithers_story", *animations.SELECT}      # the characters whose tiles are in Upper. (Not their
+                            # frames: main.s's draw_object has their bank as its own, which has to have the console's RAM too)
+
+
+def characters(cartridge, upper, region, image, colours):
     """The characters' frames, and window.s: their animations' steps with the frames' places.
 
     A frame (main.s's draw_object): the words of its tiles' place, bank, blocks and cells, how far left and right it
     goes; then for each cell its x, x when flipped, y, and its tile in its block with the palette, 8000 on a block's
     last. Cells that look the same are one in the video RAM. A character's frames are in one bank"""
-    names = list(animations.SETS)
+    names = [*animations.SETS, *animations.SELECT, *animations.STORY]
+    home = {name: upper if name in UPPER else cartridge for name in names}
     context = multiprocessing.get_context("fork")
     with ProcessPoolExecutor(mp_context=context) as pool:
         drawn = dict(zip(names, pool.map(character_frames, [(name, image, region) for name in names])))
         doors = [animation_frame(image, region, 0x0F, animation) for animation in STREET_SCENERY]
         sprite_palettes = SpritePalettes(colours, doors)
-        drawn = dict(zip(names, pool.map(cut_frames, [(drawn[name], sprite_palettes) for name in names])))
+        own = palette_ram(f"story/{STORY_FRAMES[0]}")
+        own_palettes = SpritePalettes({number: own[16 * number:16 * number + 16] for number in range(32)}, (), STORY_PALETTES)
+        for palette, said in STORY_SAID.items():
+            own_palettes.places[palette] = own_palettes.places[said]
+        drawn = dict(zip(names, pool.map(cut_frames, [(drawn[name], own_palettes if name in animations.STORY else sprite_palettes) for name in names])))
     places, start = {}, {}
     made = {}
     for name in names:
@@ -553,8 +611,8 @@ def characters(cartridge, region, image, colours):
     for name in names:
         data = b""
         for _, cells, unique in made[name]:
-            bank, address = place_cells(cartridge, unique) if cells else (0, 0)
-            data += words([address, translate.home(bank), -(-len(unique) // BLOCK_CELLS), len(cells),
+            bank, address = place_cells(home[name], unique) if cells else (0, 0)
+            data += words([address, home[name].home(bank) if cells else 0, -(-len(unique) // BLOCK_CELLS), len(cells),
                            min([x for _, _, x, _ in cells], default=0) & 0xFFFF,
                            max([x + 16 for _, _, x, _ in cells], default=0) & 0xFFFF])
             for index, (tiles, palette, x, y) in enumerate(cells):
@@ -563,13 +621,13 @@ def characters(cartridge, region, image, colours):
                 data += words([x & 0xFFFF, (-16 - x) & 0xFFFF, y & 0xFFFF,
                                palette << 9 | 2 * (number % BLOCK_CELLS) | (0x8000 if last else 0)])
         bank, address = start[name]
-        cartridge.banks[bank - 1][address - BANK:address - BANK + len(data)] = data
+        cartridge.patch(bank, address, data)
         counts = [len(cells) for _, cells, _ in made[name]]
         print(f"{name}: {len(counts)} frames, {sum(counts)} cells, {max(counts)} at most, "
               f"{max(len(unique) for *_, unique in made[name])} different")
     (OUT / "window.s").write_text(animations.windows(image, lambda name, place: places[name, place],
-                                                     lambda name: translate.home(start[name][0])))
-    return sprite_palettes, lambda name, place: (places[name, place], translate.home(start[name][0]))
+                                                     lambda name: cartridge.home(start[name][0])))
+    return sprite_palettes, lambda name, place: (places[name, place], cartridge.home(start[name][0]))
 
 
 class TileScreen:
@@ -610,9 +668,15 @@ HUD_ROWS = range(2, 6)
 HUD_PLACES = {"bart": 1, "credit": 12, "homer": 22}
 FACE = 24                   # pixels
 HUD_TEXTS = {               # (row, column of the third layer's map; nothing for those of the bars: 10 letters)
-    "STAGE": (3, "STAGE 1"), "PLACE": (6, "DOWNTOWN SPRINGFIELD"), "CLEAR": (12, "STAGE 1 CLEAR"),
-    "OVER": (12, "GAME OVER"), "NONE": (None, "          "), "START": (None, "PUSH START"),
-    "CONTINUE": (None, "CONTINUE *"), "NO_CREDIT": (None, "GAME OVER ")}
+    "STAGE": (3, "STAGE 1"), "PLACE": (6, "DOWNTOWN SPRINGFIELD"), "CLEAR": (12, "STAGE 1 CLEAR"), "NONE": (None, "          "), "START": (None, "PUSH START"),
+    "CONTINUE": (None, "CONTINUE *"), "NO_CREDIT": (None, "GAME OVER "),
+    "PICK": (None, "PICK"), "PICK_SECONDS": (None, " #* ")}      # (* the seconds, # their tens)
+
+
+# GAME OVER: the attract's game shows it (attract.txt); its place in the arcade's text layer, the first of its two colours,
+# a round of their glow, and its row here
+OVER_ROWS, OVER_COLUMNS, OVER_LINE = range(14, 17), range(20, 46), 563
+OVER_FRAMES, OVER_AT = range(2900, 2980), 12
 
 
 def status_bars(cartridge, tiles, sprites):
@@ -637,41 +701,79 @@ def status_bars(cartridge, tiles, sprites):
     made.append(bytes(16))
     blank = 0x2000 | 256 + len(LETTERS)
     rows = [[blank] * 32 for _ in HUD_ROWS]
-    faces, face_pixels = [], []
+    # a face's box: the bars are before the sprites, so each character's has a hole where its head is
+    left, _, own = HUD_PARTS["bart"]
+    mark = max((row, column, y, x) for row in HUD_ROWS for column in range(FACE // 8, 9) for y in range(8) for x in range(8)
+               if screen.cell("text", left + column, row)[y][x] == OPAQUE | own)
+    boxes, owns = [], []
+    for who in range(4):
+        alone = TileScreen(tiles, f"picks/{who}{picks.NOBODY}/{picks.HUD}")
+        row, column, y, x = mark
+        owns.append(alone.cell("text", left + column, row)[y][x] & 0x7FFF)
+        boxes.append({(8 * column + x, 8 * (row - HUD_ROWS[0]) + y): colour for row in HUD_ROWS for column in range(FACE // 8)
+                      for y, line in enumerate(alone.cell("text", left + column, row)) for x, colour in enumerate(line)})
+    # what is not the box's colour nor in all four is the head
+    heads = [{place: colour & 0x7FFF for place, colour in box.items()
+              if colour and colour != OPAQUE | own and any(other[place] != colour for other in boxes)}
+             for box, own in zip(boxes, owns)]
     for name, (left, width, own) in HUD_PARTS.items():
-        head = {}
         for row in HUD_ROWS:
             for column in range(width):
-                cell = [list(line) for line in screen.cell("text", left + column, row)]
-                if column < FACE // 8 and name != "credit":
-                    for y in range(8):
-                        for x in range(8):
-                            colour = cell[y][x] & 0x7FFF
-                            if cell[y][x] and colour not in (own, 0x7FFE, 0x2D6B) and not (column == 2 and x == 7):
-                                head[8 * column + x, 8 * (row - HUD_ROWS[0]) + y] = colour
-                                cell[y][x] = 0
+                cell = screen.cell("text", left + column, row)
                 rows[row - HUD_ROWS[0]][HUD_PLACES[name] + column] = word(cell) if any(map(any, cell)) else blank
-        if head:
-            faces.append((HUD_PLACES[name], head))
-    # the faces: 4 sprites each, in the first blocks of the sprites' tiles
-    lines, cells = ["face_sprites:"], []
-    for place, head in faces:
+    face_boxes = []
+    for box, head, its in zip(boxes, heads, owns):
+        for name in ("bart", "homer"):
+            own = HUD_PARTS[name][2]
+            for row in range(len(HUD_ROWS)):
+                for column in range(FACE // 8):
+                    places = [[(8 * column + x, 8 * row + y) for x in range(8)] for y in range(8)]
+                    cell = [[0 if place in head else OPAQUE | own if box[place] == OPAQUE | its else box[place]
+                             for place in line] for line in places]
+                    face_boxes.append(word(cell) if any(map(any, cell)) else blank)
+    # the faces: 4 sprites each, in the first blocks of the sprites' tiles; a character's is the first seat's, in the
+    # game where it plays alone. And what each has for its bar
+    data, attributes = bytearray(), []
+    for head in heads:
         slot = min(range(5), key=lambda slot: sum(distance(colour, sprites[slot, 0][nearest(colour, sprites[slot, 0])])
                                                   for colour in head.values()))
+        halves = [bytearray(), bytearray()]
         for y in (0, 16):
             for x in (0, 16):
-                cells.append(tuple(tile_4bpp([[nearest(head[x + i + k, y + j + m], sprites[slot, 0])
-                                               if (x + i + k, y + j + m) in head else 0 for i in range(8)]
-                                              for j in range(8)]) for m in (0, 8) for k in (0, 8)))
-                lines.append(f"  .byte {8 * place + x}, HUD_Y + {y}, {2 * (len(cells) - 1)}, {0x30 | slot << 1}")
-    data = bytearray(1024)
-    for index, cell in enumerate(cells):
-        for part, tile in enumerate(cell):
-            at = 512 * (part >> 1) + 64 * index + 32 * (part & 1)
-            data[at:at + 32] = tile
+                for m in (0, 8):
+                    halves[m >> 3] += b"".join(tile_4bpp([[nearest(head[x + i + k, y + j + m], sprites[slot, 0])
+                                                           if (x + i + k, y + j + m) in head else 0 for i in range(8)]
+                                                          for j in range(8)]) for k in (0, 8))
+        data += halves[0] + halves[1]
+        attributes.append(0x30 | slot << 1)
     cartridge.name("face_tiles", bytes(data))
+    lines = ["; a face's sprites, the first seat's, then the second's: x, y, tile", "face_sprites:"]
+    for seat, name in enumerate(("bart", "homer")):
+        for cell, (y, x) in enumerate((y, x) for y in (0, 16) for x in (0, 16)):
+            lines.append(f"  .byte {8 * HUD_PLACES[name] + x}, HUD_Y + {y}, {2 * (4 * seat + cell)}, 0")
+    lines += ["; by character: its face's palette, and its bar's colour"] + palette_lines("face_attributes", [value << 8 for value in attributes])
+    lines += palette_lines("bar_colours", owns)
+    lines += ["; and its box: 3 columns of 4 rows, the first seat's, then the second's"] + palette_lines("face_boxes", face_boxes)
     lines += palette_lines("hud_palettes", [entry for palette in palettes for entry in (0, *palette)])
     lines += palette_lines("hud_start", [entry for row in rows for entry in row])
+    # GAME OVER, the arcade's picture of two colours, which glow: palette 3's first two, below the bars (main.s)
+    over = TileScreen(tiles, OVER_FRAMES[0])
+    found = {(column, row): over.cell("text", column, row) for row in OVER_ROWS for column in OVER_COLUMNS}
+    outline, letter = (OPAQUE | over.colours[at] for at in (OVER_LINE, OVER_LINE + 1))
+    if {colour for cell in found.values() for line in cell for colour in line} != {0, outline, letter}:
+        raise SystemExit("GAME OVER is not of its two colours")
+    picture_words = []
+    for row in OVER_ROWS:
+        for column in OVER_COLUMNS:
+            data = tile_2bpp([[colour and (OPAQUE | WHITE if colour == letter else OPAQUE | BLUE) for colour in line]
+                              for line in found[column, row]], [OPAQUE | colour for colour in palettes[3]])
+            if data not in made:
+                made.append(data)
+            picture_words.append(0x2C00 | 256 + made.index(data))
+    lines += palette_lines("over_map", picture_words)
+    glow = [[palette_ram(frame)[at] for at in (OVER_LINE, OVER_LINE + 1)] for frame in OVER_FRAMES]
+    begin = next(at for at in range(1, 80) if glow[at] == min(glow) and glow[at - 1] != glow[at]) + 5
+    lines += palette_lines("over_glow", [colour for step in range(16) for colour in glow[(begin + 5 * step) % 80]])
     # the vitality: each of its 4 pieces, its two rows, 0 to 8 of the 8 pixels left
     fills = []
     for row in (HUD_ROWS[1], HUD_ROWS[2]):
@@ -702,13 +804,16 @@ def status_bars(cartridge, tiles, sprites):
         lines.append(f"TEXT_{name} = * - texts")
         if place is not None:
             lines.append(f"  .word HUD_MAP + {32 * place + (32 - len(text)) // 2}")
-        lines.append("  .byte " + ", ".join(str(LETTERS.index(letter) + 1) if letter in LETTERS else "$FF"
-                                            if letter == "*" else str(len(LETTERS) + 1) if place is not None else str(len(LETTERS) + 1)
+        lines.append("  .byte " + ", ".join(str(LETTERS.index(letter) + 1) if letter in LETTERS else
+                                            {"*": "$FF", "#": "$FE"}.get(letter, str(len(LETTERS) + 1))
                                             for letter in text)
                      + (", 0" if place is not None else ""))
+    if len(made) > 256:
+        raise SystemExit(f"the status bars: {len(made)} tiles")
     cartridge.name("hud_tiles", b"".join(made))
     print(f"status bars: {len(made)} tiles")
-    return lines + [f"HUD_BLANK = ${blank:04X}", f"HUD_TILES_BYTES = {16 * len(made)}", "FACE_BYTES = 1024"]
+    return lines + [f"HUD_BLANK = ${blank:04X}", f"HUD_TILES_BYTES = {16 * len(made)}", "FACE_BYTES = 512",
+                    f"OVER_WIDTH = {len(OVER_COLUMNS)}", f"OVER_PLACE = HUD_MAP + {32 * OVER_AT + (32 - len(OVER_COLUMNS)) // 2}"]
 
 
 def title(cartridge, image, tiles, places):
@@ -739,6 +844,154 @@ def title(cartridge, image, tiles, places):
     return lines + [f"TITLE_STEPS = {len(TITLE_FRAMES)}", "TITLE_SPRITES_AT = 5"]
 
 
+LINE_SPRITES, LINE_SLICES = 32, 34      # what the console shows of the sprites on a line, a slice 8 pixels
+CELL_AWAY = 0x4000                      # a cell's y with which it is not drawn
+
+
+def within_limits(cartridge, upper, shown):
+    """The objects of a picture, [(depth, frame's place, bank, side, x, y)], with frames that keep to the console's
+    limits. Over them it leaves out the first sprites, the nearest: so the cells that are wholly behind others go, and if
+    that is not enough those of which least shows. A frame made has the same tiles"""
+    signed = lambda value: value - 0x10000 if value & 0x8000 else value
+    low = {cartridge.home(bank): data for bank, data in enumerate(cartridge.banks, 1)}
+
+    def read(bank, address):
+        data, start = (upper.banks[bank - upper.FIRST], 0) if bank >= upper.FIRST else (low[bank], BANK)
+        return data[address - start] | data[address - start + 1] << 8
+    cells, covered = [], set()
+    for index in sorted(range(len(shown)), key=lambda index: -shown[index][0]):
+        _, place, home, side, left, top = shown[index]
+        tiles, tiles_bank, block = read(home, place), read(home, place + 2), 0
+        for number in range(read(home, place + 6)):
+            at = place + FRAME + 8 * number
+            x = left + signed(read(home, at + (2 if side & 0x40 else 0)))
+            y = top + signed(read(home, at + 4))
+            which = read(home, at + 6)
+            tile = tiles + 0x200 * block + 16 * (which & 0x1FF)
+            pixels = set()
+            for row in range(16):
+                for half in (0, 1):
+                    line = tile + 32 * half + (0x100 if row > 7 else 0) + 2 * (row & 7)
+                    bits = read(tiles_bank, line) | read(tiles_bank, line + 16)
+                    bits |= bits >> 8
+                    pixels |= {(x + (15 - pen if side & 0x40 else pen), y + row)
+                               for pen in range(8 * half, 8 * half + 8) if bits >> (7 - pen % 8) & 1}
+            pixels = {(px, py) for px, py in pixels if 0 <= px < 256 and 0 <= py < 224}
+            cells.append((index, number, x, y, len(pixels - covered)))
+            covered |= pixels
+            block += which >> 15
+    away = set()
+    while True:
+        sprites, slices = [0] * 256, [0] * 256
+        for cell in cells:
+            _, _, x, y, _ = cell
+            if cell not in away and -16 < x < 256:
+                for line in range(max(y, 0), min(y + 16, 224)):
+                    sprites[line] += 1
+                    slices[line] += sum(-8 < x + half < 256 for half in (0, 8))
+        over = {line for line in range(256) if sprites[line] > LINE_SPRITES or slices[line] > LINE_SLICES}
+        if not over:
+            break
+        touching = [cell for cell in cells if cell not in away and -16 < cell[2] < 256 and
+                    not over.isdisjoint(range(cell[3], cell[3] + 16))]
+        away.add(min(touching, key=lambda cell: cell[4]))
+    made = list(shown)
+    for index in {cell[0] for cell in away}:
+        depth, place, home, *rest = shown[index]
+        start = place - BANK
+        data = bytearray(low[home][start:start + FRAME + 8 * read(home, place + 6)])
+        for cell in away:
+            if cell[0] == index:
+                data[FRAME + 8 * cell[1] + 4:FRAME + 8 * cell[1] + 6] = words([CELL_AWAY])
+        bank, address = cartridge.add(bytes(data))
+        made[index] = (depth, address, cartridge.home(bank), *rest)
+    return made, sum(cell[4] for cell in away), len(away)
+
+
+def story(low, cartridge, region, image, places, hud_tiles):
+    """The story's first shot: what each of its objects shows and where, frame by frame; a frame like the last is one"""
+    names = {character: name for sets in (animations.SETS, animations.STORY) for name, (character, _, _) in sets.items()}
+    rams = [(OUT / f"story/{frame}_work_ram.bin").read_bytes() for frame in STORY_FRAMES]
+    objects = [at for at in range(0xA40, 0x16A0, 0x60) if any(ram[at] & 0x80 and ram[at + 4] != 0x0F for ram in rams)]
+    post = next(rams[0][at:at + 0x60] for at in range(0xA40, 0x16A0, 0x60) if rams[0][at] & 0x80 and rams[0][at + 4] == 0x0F)
+    colours = palette_ram(f"story/{STORY_FRAMES[0]}")
+    data, found, frames, kept, lost, left_out = b"", {}, [], {}, 0, 0
+    for ram in rams:
+        shown, step = {}, b""
+        for at in objects:
+            if not ram[at] & 0x80:
+                continue
+            name = names[ram[at + 4]]
+            bank, _, _, _, _ = animations.read(image, name)
+            place, home = places(name, shown_frame(image, bank, ram[at + 4], ram[at + 5] & 0x7F, ram[at + 7]))
+            x, y, z = (int.from_bytes(ram[at + field:at + field + 2], "big") for field in (0x0C, 0x11, 0x16))
+            camera_x, camera_y = (int.from_bytes(ram[at:at + 2], "big") for at in (0x8AC, 0x8B2))
+            side = ram[at + 9] & 0x60       # (as fight.s has it)
+            side = side if side & 0x20 else side | 0x30
+            shown[at] = (368 - y + camera_y - TITLE_UP, place, home, side, x + camera_x - 64, z)
+        wanted = tuple((depth, place, home, side, x, depth - z) for depth, place, home, side, x, z in shown.values())
+        if wanted not in kept:
+            kept[wanted], pixels, cells = within_limits(low, cartridge, wanted)
+            lost, left_out = lost + pixels, left_out + cells
+        for at in objects:
+            if at not in shown:
+                step += bytes(STORY_STEP)
+                continue
+            depth, *_, x, z = shown[at]
+            _, place, home, side, *_ = kept[wanted][list(shown).index(at)]
+            step += words([place, home | side << 8, x & 0xFFFF, depth, z])
+        if step not in found:
+            found[step] = len(data)
+            data += step
+        frames.append(found[step])
+    cartridge.name("story_steps", data)
+    print(f"the story's first shot: {left_out} cells left out where a line had too many, {lost} pixels of them to be seen")
+    cartridge.name("story_sprites", words([colours[16 * number + pen] for ((_, (number,)),) in STORY_PALETTES for pen in range(16)]))
+    # the lamp post, which does not move and is before all, in the third layer: the sprites are too many on its lines
+    bank, _, _, counts, _ = animations.read(image, "scenery")
+    shown = shown_frame(image, bank, 0x0F, post[5] & 0x7F, post[7])
+    x, y, z = (int.from_bytes(post[field:field + 2], "big") for field in (0x0C, 0x11, 0x16))
+    left, top = x - 96, 368 - y - z - TITLE_UP - HUD_Y
+    pixels = {(left + px, top + py): colours[16 * palette + pen]
+              for palette, own in draw_frame(sprites_at(image, bank, shown, counts[shown]), region).items()
+              for (px, py), pen in own.items()}
+    cells = {(column, row): [[pixels.get((8 * column + i, 8 * row + j), NONE) for i in range(8)] for j in range(8)]
+             for column in range(32) for row in range(28)}
+    # two palettes of three colours (the first two are the bars', written in each vertical blank): those that miss least
+    used = sorted(set(pixels.values()))
+    threes = [three for three in combinations(used, 3)]
+
+    def miss(cell, three):
+        return sum(min(distance(colour, own) for own in three) for line in cell for colour in line if colour != NONE)
+    wanted = [cell for cell in cells.values() if any(colour != NONE for line in cell for colour in line)]
+    missed = {three: [miss(cell, three) for cell in wanted] for three in threes}
+    pair = min(combinations(threes, 2), key=lambda pair: sum(map(min, missed[pair[0]], missed[pair[1]])))
+    print(f"the lamp post: {len(used)} colours, {sum(map(min, missed[pair[0]], missed[pair[1]]))} off")
+    made, words_of = [], []
+    for row in range(32):
+        for column in range(32):
+            cell = cells.get((column, row))
+            if cell not in wanted:
+                words_of.append(0x2000 | 256 + len(LETTERS))        # (the bars' empty tile)
+                continue
+            which = min((0, 1), key=lambda which: miss(cell, pair[which]))
+            data = tile_2bpp([[0 if colour == NONE else OPAQUE | colour for colour in line] for line in cell],
+                             [OPAQUE | colour for colour in pair[which]])
+            if data not in made:
+                made.append(data)
+            words_of.append(0x2000 | 2 + which << 10 | 256 + hud_tiles + made.index(data))
+    if hud_tiles + len(made) > 256:
+        raise SystemExit(f"the lamp post: {len(made)} tiles")
+    cartridge.name("story_post_map", words(words_of))
+    cartridge.name("story_post_tiles", b"".join(made))
+    return palette_lines("story_post_palettes", [entry for three in pair for entry in (0, *three)]) + [
+        f"STORY_POST_TILES = HUD_TILES + 8 * {256 + hud_tiles}", f"STORY_POST_BYTES = {16 * len(made)}"] + palette_lines(
+        "story_frames", frames) + [f"STORY_FRAMES = {len(frames)}", f"STORY_OBJECTS = {len(objects)}",
+                                                    f"STORY_STEP = {STORY_STEP}"]
+
+
+NONE = -1
+HUD_Y = 4                   # (main.s)
 TITLE_UP = -8               # the arcade shows its map from its second row on, this from the first
 
 
@@ -751,18 +1004,55 @@ def shown_frame(image, bank, character, animation, step):
     return word(word(word(0x6000 + image[entry + 1]) + 2 * animation) + 4 * step + 2)
 
 
-def start(cartridge, image):
-    """The arcade's RAM where stage 1's opening begins (kref --dump)"""
-    ram = bytearray((OUT / f"{OPENING_FRAME}_work_ram.bin").read_bytes())
-    spare = (OUT / f"{OPENING_FRAME}_tile_ram.bin").read_bytes()[0x1800:0x1900]
-    if ram[0x803:0x805] != b"\2\3" or ram[0x873] << 8 | ram[0x874] != SPAWNS_FROM:
-        raise SystemExit("the arcade's RAM is not at stage 1's opening")
+def start(cartridge, upper, image):
+    """The arcade's RAM where stage 1's opening begins, for each pick of the players' (picks.py), and the stage's list"""
+    ram, spare = opening(image, OUT / "picks/21")
+    cartridge.name("arcade_ram", ram)
+    cartridge.name("arcade_spare_ram", spare)
+    # the others' as what they have that this has not: where (the arcade's address; the spare RAM is at 3F00), how many
+    # bytes, the bytes; 0 the end
+    base, table, size = spare + ram, [0] * 50, 0
+    for one, two in picks.PICKS:
+        own, other = opening(image, OUT / f"picks/{one}{two}")
+        own = other + own
+        data, at = b"", 0
+        while at < len(own):
+            if own[at] == base[at]:
+                at += 1
+                continue
+            end = last = at
+            while end < len(own) and end - last < 5:
+                last = end if own[end] != base[end] else last
+                end += 1
+            data += words([0x3F00 + at, last + 1 - at]) + own[at:last + 1]
+            at = last + 1
+        bank, address = upper.add(data + bytes(2))
+        size += len(data)
+        table[10 * one + 2 * two:10 * one + 2 * two + 2] = address, upper.home(bank)
+    print(f"the picks: {size} bytes")
     at = end = 27 * 0x2000 + SPAWNS_FROM - 0x6000
     while image[end] != 0xFF:
         end += 8
     lists = image[at:end + 1]
     without = b"".join(lists[entry:entry + 8] for entry in range(0, len(lists) - 1, 8)
                        if not (lists[entry + 4] == 4 and lists[entry + 7] in PASSERS_BY)) + lists[-1:]
+    cartridge.name("spawn_list", bytes(lists))
+    cartridge.name("spawn_list_fewer", without)
+    print(f"the stage puts in {(len(lists) - 1) // 8} objects")
+
+    def word(address):
+        return ram[address - 0x4000] << 8 | ram[address - 0x3FFF]
+    return palette_lines("pick_rams", table) + [
+        f"START_CAMERA = {word(0x48AC) + 32}", f"START_HEIGHT = {word(0x48B2)}", f"SPAWN_BYTES = {len(lists)}",
+        f"SPAWN_BYTES_FEWER = {len(without)}"]
+
+
+def opening(image, folder):
+    """The arcade's RAM (8 KB) and the 256 bytes of its tiles' RAM that it uses as such"""
+    ram = bytearray((folder / f"{OPENING_FRAME}_work_ram.bin").read_bytes())
+    spare = (folder / f"{OPENING_FRAME}_tile_ram.bin").read_bytes()[0x1800:0x1900]
+    if ram[0x803:0x805] != b"\2\3" or ram[0x873] << 8 | ram[0x874] != SPAWNS_FROM:
+        raise SystemExit("the arcade's RAM is not at stage 1's opening")
     # what an object's own tables are, where this console's window has them
     for at in range(0xA40, 0x16A0, 0x60):
         if ram[at] < 2:
@@ -777,16 +1067,86 @@ def start(cartridge, image):
                 if moved != value:
                     ram[at + field:at + field + 2] = moved.to_bytes(2, "big")
                     break
-    cartridge.name("arcade_ram", bytes(ram))
-    cartridge.name("arcade_spare_ram", spare)
-    cartridge.name("spawn_list", bytes(lists))
-    cartridge.name("spawn_list_fewer", without)
-    print(f"the stage puts in {(len(lists) - 1) // 8} objects")
+    return bytes(ram), spare
 
-    def word(address):
-        return ram[address - 0x4000] << 8 | ram[address - 0x3FFF]
-    return [f"START_CAMERA = {word(0x48AC) + 32}", f"START_HEIGHT = {word(0x48B2)}", f"SPAWN_BYTES = {len(lists)}",
-            f"SPAWN_BYTES_FEWER = {len(without)}"]
+
+def select_screen(cartridge, upper, tiles, places, image):
+    """The select screen: its two layers, each panel 8 pixels narrower than the arcade's, the colours of a panel that is
+    picked, and where the faces' frames are"""
+    alone = f"picks/0{picks.NOBODY}/{picks.pads((0, picks.NOBODY))[1]}"
+    screen = TileScreen(tiles, alone)
+    found = {}
+    for which, first in (("a", 64), ("b", 80)):
+        base, colours = screen.LAYERS[which][0], screen.LAYERS[which][1]
+        pens = {}
+        for y in range(224):
+            for x in range(288):
+                at = base + 64 * (y >> 3) + (x >> 3)
+                colour = screen.ram[at]
+                pen = graphics.tile_pens(tiles, graphics.tile_code(screen.ram[0x2000 + at], colour, screen.banks))[y & 7][x & 7]
+                if not pen:
+                    continue
+                panel, inside = divmod(x, 72)
+                # the panels are the same all across; the ribbons lose of their tails
+                if which == "a":
+                    if 32 <= inside < 40:
+                        continue
+                    inside -= 8 * (inside >= 40)
+                else:
+                    if inside in (3, 4, 5, 6, 65, 66, 67, 68):
+                        continue
+                    inside -= 4 * (inside > 6) + 4 * (inside > 68)
+                pens[64 * panel + inside, y] = colours + (colour >> 6), pen
+        found[which] = pens
+    slots = {"a": {}, "b": {}}
+    for which, pens in found.items():
+        entries = []
+        slots[which][bytes(32)] = 0
+        for row in range(32):
+            for column in range(32):
+                cell = [[pens.get((8 * column + x, 8 * row + y), (None, 0)) for x in range(8)] for y in range(8)]
+                own = {palette for line in cell for palette, pen in line if pen} or {64}
+                if len(own) > 1:
+                    raise SystemExit(f"the select screen's layer {which}: two palettes in a tile")
+                palette = own.pop()
+                tile = tile_4bpp([[pen for _, pen in line] for line in cell])
+                slot = slots[which].setdefault(tile, len(slots[which]))
+                number = 6 if palette >= 80 else 2 + (palette + 1) % 4      # (a panel's by its character: 67 is Marge's)
+                entries.append(slot | number << 10 | (0x2000 if which == "b" else 0))
+        cartridge.name(f"select_{which}_tiles", b"".join(slots[which]))
+        cartridge.name(f"select_{which}_map", words(entries))
+    ribbon = {palette for palette, _ in found["b"].values()}
+    if len(ribbon) != 1:
+        raise SystemExit("the select screen's ribbons: more than a palette")
+    ribbon = 16 * ribbon.pop()
+
+    def panel(who, colours):
+        return [0] + colours[16 * (64 + (who + 3) % 4) + 1:16 * (64 + (who + 3) % 4) + 16]
+    lines = palette_lines("select_palettes", [entry for who in range(4) for entry in panel(who, screen.colours)]
+                          + [0] + screen.colours[ribbon + 1:ribbon + 16])
+    lines += palette_lines("select_sprites_palette", screen.colours[:16])
+    # picked: 9 steps of 5 frames, round and round, the first 4 frames after it
+    lines.append("glow_palettes:")
+    for who in range(4):
+        at = picks.pads((who, picks.NOBODY))[1]
+        for step in range(9):
+            glow = palette_ram(f"picks/{who}{picks.NOBODY}/{at + 6 + 5 * step}")
+            lines += palette_lines(f"glow_{who}_{step}", panel(who, glow))
+    # the frames: by character, the animations 11 to 16, the blink's 5, the face; then the two hands
+    def frame(name, character, animation, step=0):
+        bank = animations.read(image, name)[0]
+        return places(name, shown_frame(image, bank, character, animation, step))
+    table = []
+    for name in list(animations.SELECT)[:4]:
+        character = animations.SELECT[name][0]
+        table += [frame(name, character, animation) for animation in range(0x11, 0x17)]
+        table += [frame(name, character, 0x0B, step) for step in range(5)] + [frame(name, character, 0x0A)]
+    table += [frame("hands", 0xC8, animation) for animation in (0, 1)]
+    if len({bank for _, bank in table}) != 1:
+        lines.append("; (in more than a bank)")
+    lines += palette_lines("select_frames", [value for place in table for value in place])
+    print(f"the select screen: {len(slots['a'])} and {len(slots['b'])} tiles")
+    return lines + [f"SELECT_{which.upper()}_BYTES = {32 * len(own)}" for which, own in slots.items()]
 
 
 def palette_ram(frame):
@@ -807,7 +1167,7 @@ def main():
     analysis.run()
     walk = data_walk.Walk(analysis)
     walk.run()
-    cartridge = Cartridge()
+    cartridge, upper = Cartridge(), Upper()
     tiles, region = game_profile.rom.build_tiles(found), game_profile.rom.build_sprites(found)
     colours = palette_ram(PLAY_FRAME)
     layers = street(cartridge, walk, image, tiles, region, colours)
@@ -818,8 +1178,10 @@ def main():
     shown.update({3: palette_ram(OPENING_FRAME), 12: palette_ram(BOSS_FRAME)})
     end = palette_ram(END_FRAME)
     sprites = {number: own[16 * number:16 * number + 16] for number, own in shown.items()}
-    sprite_palettes, places = characters(cartridge, region, image, sprites)
+    sprite_palettes, places = characters(cartridge, upper, region, image, sprites)
     hud = status_bars(cartridge, tiles, sprite_palettes.held) + title(cartridge, image, tiles, places)
+    count = next(int(line.split()[2]) // 16 for line in hud if line.startswith("HUD_TILES_BYTES"))
+    hud += story(cartridge, upper, region, image, places, count)
     (OUT / "hud.inc").write_text("\n".join(hud) + "\n", encoding="ascii")
     sprite_palettes.held[7, 0xFFFF] = end[16 * 15:16 * 16]
     lines = palette_lines("palettes", [0] * 16 + [entry for palette in layers
@@ -834,9 +1196,10 @@ def main():
         lines.append(f"  .word {camera}, {128 + 16 * slot}, " + ", ".join(
             f"${entry:04X}" for entry in sprite_palettes.held[slot, camera]))
     lines += [f"PALETTE_CHANGES_BYTES = {36 * len(changes)}", f"HANGING_SLOT = {HANGING_SLOT}"]
-    lines += start(cartridge, image)
+    lines += start(cartridge, upper, image) + select_screen(cartridge, upper, tiles, places, image)
     (OUT / "tables.inc").write_text("\n".join(lines) + "\n", encoding="ascii")
     cartridge.write()
+    upper.write()
     print(f"data: {len(cartridge.banks)} banks of 32 KB")
 
 

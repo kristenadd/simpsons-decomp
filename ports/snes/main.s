@@ -1,9 +1,13 @@
 ; Name:        main.s
-; Description: the Super Nintendo port: stage 1 for Homer and Bart, from its title card to the balloon that takes Maggie away
+; Description: the Super Nintendo port: the attract mode (reel.s), the select screen (select.s), how it began (story.s) and
+;              stage 1, from its title card to the balloon that takes Maggie away
 ;
 ; What is the game's: the maps, tiles, palettes, floor and animations (convert.py's docstring); everything that moves is
 ; the 053248's own code, translated (fight.s). What is written here in place of the arcade's routines: the scroll, the
 ; sprite list, the status bars and the scenes' order.
+;
+; The cartridge has 8 MB, of which C0-FF show four at a time: C0-DF and F0-FF stay as they are, E0-EF have
+; the attract mode's screens or what the players' choice needs (reel_banks, stage_banks).
 ;
 ; The arcade shows 304 pixels across and this 256: the camera keeps the players nearer to each other.
 ;
@@ -104,10 +108,14 @@ light_layers:   .res 2      ; and the layers it is off on (2131)
 copied:         .res 2      ; (the NMI's)
 title_at:       .res 2
 faces_shown:    .res 2
-.ifdef DEMO
+faces_of:       .res 4      ; the seats' characters whose faces are in the video RAM
+seat_colours:   .res 4
 demo_at:        .res 2
 demo_time:      .res 2
-.endif
+over_on:        .res 2      ; GAME OVER is on the screen:
+over_step:      .res 2      ; where its glow is, 4 bytes a step,
+over_wait:      .res 2      ; and the frames until the next
+fade_job:       .res 2      ; the NMI: 1 reads the layers' and the sprites' colours to 'faded', 2 writes them
 
 .bss
 oam:            .res 544
@@ -123,6 +131,7 @@ cells_queue:    .res 8 * 2 * (BLOCKS_A_FRAME + SLOT_BLOCKS) + 8
 hud_map:        .res 64 * 6         ; the status bars' rows of the map
 hang_table:     .res 16             ; the HDMA's: how the first layer scrolls, down the screen,
 hang_maps:      .res 8              ; and its map
+over_table:     .res 22             ; the HDMA's: palette 3's first two colours, the credits' and below them GAME OVER's
 wait_code:      .res 16             ; wait_for_sa1, here so that it leaves the cartridge's ROM to the SA-1
 
 ; what the two CPUs hand each other, in the cartridge's RAM. The console has it at 6000, the SA-1 at 40:0000: its code
@@ -242,8 +251,21 @@ fast:
     ldx #hang_table
     stx $4372
     stz $4374
+    lda #$03                    ; and 5 GAME OVER's glow, to the colours
+    sta $4350
+    lda #$21
+    sta $4351
+    ldx #over_table
+    stx $4352
+    stz $4354
     WIDE
-    ; the SA-1: the cartridge's first 2 MB at 00-3F, the others at 80-BF, its RAM, and where it starts
+    ldx #OVER_TABLE_BYTES - 2
+:   lda f:over_table_start,x
+    sta over_table,x
+    dex
+    dex
+    bpl :-
+    ; the SA-1: the cartridge, its RAM, and where it starts
     ldx #WAIT_CODE_BYTES - 2
 :   lda f:wait_for_sa1,x
     sta wait_code,x
@@ -253,9 +275,10 @@ fast:
     BYTE_A
     lda #$20
     sta $2200                   ; it waits
-    ldx #$8180
+    ; the cartridge's first 4 MB are at 00-3F and 80-BF whatever these say; C0-EF: the next 3, the reels, F0-FF: the 4th
+    ldx #$0504
     stx $2220
-    ldx #$8382
+    ldx #$0306
     stx $2222
     stz $2224
     lda #$80
@@ -266,24 +289,74 @@ fast:
     ldx #.loword(sa1_reset)
     stx $2203
     WORD_A
-    lda #JOB_START
-    sta SA1_JOB
+    ; its RAM and the SA-1's: what they hold when the console goes on is not known, and trapped_at is looked at from now on
+    lda #$0000
+    sta f:$400000
+    ldx #$0000
+    ldy #$0001
+    lda #$FFFE
+    phb
+    mvn #$40, #$40
+    plb
+    ldx #$07FE
+:   stz $3000,x
+    dex
+    dex
+    bpl :-
+    stz SA1_JOB
     BYTE_A
     stz $2200
     WIDE
     cli
     jsr sound_boot
 .ifdef DEMO
-    stz demo_at
-    lda f:demo_script
-    sta demo_time
+    inc demo_on
+    jsr demo_begin
 .endif
 again:
-    jsr wait_code
+.ifdef PICKED
+    lda #PICKED / 10            ; build.py --picked=AB: straight to the stage with these two
+    sta PICK
+    lda #PICKED .MOD 10
+    sta PICK + 2
+.else
+.ifndef DEMO
+    jsr attract
+.else
+    lda #$0001                  ; (the select screen, with the first pad's start)
+    sta start_pressed
+.endif
+    jsr stage_banks
+    jsr select_screen
+    jsr stage_banks             ; (its reel is before E0)
+    jsr story
+.endif
+    jsr stage_banks
+    lda #JOB_START
+    sta SA1_JOB                 ; the stage from its beginning, while the title card shows
     jsr title_card
     jsr wait_code               ; (start_fight)
     jsr begin_street
 street_loop:
+    jsr street_frame
+    lda stage_phase
+    cmp #PHASE_ENDING + 1
+    bcc street_loop
+    jsr last_words
+    jmp again
+
+; E0-EF: the attract mode's screens, or what the players' choice needs
+reel_banks:
+    .a16
+    lda #$0306
+    bra :+
+stage_banks:
+    lda #$0307
+:   sta $2222
+    rts
+
+street_frame:
+    .a16
     jsr read_pads
     jsr move_camera
     jsr ask_column
@@ -300,21 +373,14 @@ street_loop:
     sta SA1_JOB
     jsr wait_and_sound
     jsr choose_cells
+    jsr ask_faces
     jsr ask_palette
     jsr ask_hanging
     jsr ask_shutter
     jsr light
     jsr status_bars
     jsr draw_objects
-    jsr street_sound
-    jsr end_frame
-    lda stage_phase
-    cmp #PHASE_ENDING + 1
-    bcc street_loop
-    jsr last_words
-    lda #JOB_START
-    sta SA1_JOB                 ; the stage from its beginning, while the title card shows
-    jmp again
+    jsr street_sound            ; and on to end_frame
 
 ; the frame is done: it is shown in the next vertical blank
 end_frame:
@@ -374,11 +440,14 @@ screen_off:
     lda #$80
     sta $2100
     stz $420C
+    WORD_A
+    jsr reel_end
+    BYTE_A
+    lda #$80
     sta $2115
     ldx #$1801
     stx $4300
     COPY_TO_VIDEO HUD_TILES + 8 * 256, hud_tiles, HUD_TILES_BYTES
-    COPY_TO_VIDEO SPRITE_TILES, face_tiles, FACE_BYTES
     COPY_COLOURS 0, palettes, 512
     COPY_COLOURS 0, hud_palettes, 32
     WORD_A
@@ -393,6 +462,8 @@ screen_off:
     stz shutter_open
     stz shutter_seen
     stz faces_shown
+    stz over_on
+    stz fade_job
     stz light_level
     stz light_layers
     lda #$FFFF
@@ -578,6 +649,30 @@ clear_slots:
 begin_street:
     .a16
     jsr screen_off
+    jsr street_layers
+    stz palette_next
+    ; the status bars as they are at first
+    ldx #64 * 4 - 2
+:   lda f:hud_start,x
+    sta hud_map,x
+    dex
+    dex
+    bpl :-
+    jsr load_faces
+    inc faces_shown
+    lda attract_on
+    beq :+
+    jsr show_over               ; (over the attract's game)
+    jsr copy_cells
+:   BYTE_A
+    lda #$17
+    sta $212C
+    WORD_A
+    jmp screen_on
+
+; the street's layers where its camera begins, with the screen off
+street_layers:
+    .a16
     stz next_column
 :   lda next_column
     sta column_job
@@ -594,49 +689,25 @@ begin_street:
     lda #START_HEIGHT
     sta camera_y
     stz camera_y_low
-    stz palette_next
-    ; the status bars as they are at first
-    ldx #64 * 4 - 2
-:   lda f:hud_start,x
-    sta hud_map,x
-    dex
-    dex
-    bpl :-
-    inc faces_shown
-    BYTE_A
-    lda #$17
-    sta $212C
-    WORD_A
-    jmp screen_on
+    rts
 
-; the stage is done, or the game is over: what it says, for some seconds or until start
+; the stage is done: what it says, for some seconds or until start
 last_words:
     .a16
     lda stage_phase
-    pha
-    jsr screen_off
-    pla
-    ldx #TEXT_CLEAR
     cmp #$00FF
-    bne :+
-    ldx #TEXT_OVER
-:   jsr write_text
+    beq game_over
+    jsr screen_off
+    ldx #TEXT_CLEAR
+    jsr write_text              ; (its tune is the arcade's own)
     BYTE_A
     lda #$04
     sta $212C
     WORD_A
-    lda stage_phase
-    cmp #$00FF
-    bne :+                      ; (the stage's end has the arcade's own tune)
-    lda #SONG_OVER
-    jsr play_sound
-:   jsr screen_on
+    jsr screen_on
     lda #420
     sta title_at
-:   jsr read_pads
-    jsr sound_frame
-    jsr end_frame
-    dec title_at
+:   jsr word_frame
     beq @done
     lda title_at
     cmp #240
@@ -648,12 +719,148 @@ last_words:
 @done:
     rts
 
+word_frame:
+    .a16
+    jsr read_pads
+    jsr sound_frame
+    jsr end_frame
+    dec title_at
+    rts
+
+; the game is over: the street stays as it is and grows dark behind the arcade's words, without the bars
+OVER_FRAMES = 384
+FADES = 8                       ; each takes 2 of 31 off, 16 frames apart
+game_over:
+    .a16
+    lda #SONG_OVER
+    jsr play_sound
+    lda #4                      ; the frames' cells still on their way
+    sta title_at
+:   jsr choose_cells
+    jsr draw_objects
+    jsr word_frame
+    bne :-
+    ldx #64 * 6 - 2
+    lda #HUD_BLANK
+:   sta hud_map,x
+    dex
+    dex
+    bpl :-
+    inc hud_dirty
+    ldx #FACES_OAM - 2
+    lda #$F0F0
+:   sta oam,x
+    dex
+    dex
+    bpl :-
+    jsr show_over
+    lda #$0001
+    sta fade_job
+    lda #OVER_FRAMES
+    sta title_at
+@frame:
+    jsr word_frame
+    beq @done
+    lda #OVER_FRAMES - 6
+    sec
+    sbc title_at
+    bmi @frame
+    bit #$000F
+    bne @lit
+    cmp #16 * FADES
+    bcs @lit
+    jsr fade
+@lit:
+    lda title_at
+    cmp #OVER_FRAMES - 180
+    bcs @frame
+    lda pads
+    ora pads + 2
+    and #$1000
+    beq @frame
+@done:
+    rts
+
+; the arcade's step to the dark: 2 off each part of a colour that has them
+faded = $7E2000                 ; the colours from the 17th on
+FADED_BYTES = 480
+fade:
+    .a16
+    ldx #FADED_BYTES - 2
+@colour:
+    lda f:faded,x
+    and #$7FFF                  ; (the console's last bit is anything)
+    sta work
+    and #$001F
+    cmp #$0002
+    bcc :+
+    dec work
+    dec work
+:   lda work
+    and #$03E0
+    cmp #$0040
+    bcc :+
+    lda work
+    sbc #$0040
+    sta work
+:   lda work
+    cmp #$0800
+    bcc :+
+    sbc #$0800
+:   sta f:faded,x
+    dex
+    dex
+    bpl @colour
+    lda #$0002
+    sta fade_job
+    rts
+
+; GAME OVER, the arcade's own letters, in the third layer: its three rows with the next frame's cells, and its glow
+show_over:
+    .a16
+    ldx #$0000
+    ldy #$0000
+:   lda f:over_rows,x
+    sta cells_queue,y
+    inx
+    inx
+    iny
+    iny
+    cpy #24
+    bne :-
+    sty queued
+    stz late_from
+    stz over_step
+    lda #OVER_STEP
+    sta over_wait
+    inc over_on
+    rts
+over_rows:
+.repeat 3, row
+    .word OVER_PLACE + 32 * row, .loword(over_map) + 2 * OVER_WIDTH * row, ^over_map, 2 * OVER_WIDTH
+.endrepeat
+OVER_STEP = 5                   ; frames
+; lines, twice the colour's number, the colour
+over_table_start:
+    .byte 1, 13, 13
+    .word 0
+    .byte HUD_Y + 60, 14, 14
+    .word 0
+    .byte 1, 13, 13
+    .word 0
+    .byte 1, 14, 14
+    .word 0
+    .byte 0, 0
+OVER_TABLE_BYTES = * - over_table_start
+.assert OVER_TABLE_BYTES = 22, error, "over_table"
+
 ; ---- the pads ----
 
 read_pads:
     .a16
     .i16
-.ifdef DEMO
+    lda demo_on
+    beq @real
     ; frames, pad 1, pad 2; 0 frames: stay at the end
     dec demo_time
     bne :+
@@ -674,7 +881,8 @@ read_pads:
     sta pads
     lda f:demo_script + 4,x
     sta pads + 2
-.else
+    rts
+@real:
     BYTE_A
 :   lda $4212
     lsr
@@ -684,7 +892,13 @@ read_pads:
     sta pads
     lda $421A
     sta pads + 2
-.endif
+    rts
+
+demo_begin:
+    .a16
+    stz demo_at
+    lda f:demo_script
+    sta demo_time
     rts
 
 ; ---- the camera ----
@@ -692,9 +906,7 @@ read_pads:
 ; it follows the player ahead, never back, and never leaves the one behind; it waits while the arcade holds the scroll
 ; (too many goons, or a wave to beat). Only in the play: it stands still in the opening and at the end, but for what the
 ; closing scene asks
-HOMER_SLOT = 4                  ; (2 a slot, each player's second sprite after it)
-BART_SLOT = 8
-move_camera:
+move_camera:                    ; (a player's slot: 4 times its character)
     lda stage_phase
     cmp #PHASE_PLAY
     beq @plays
@@ -721,14 +933,20 @@ move_camera:
     xba
     sta camera_y_low
     ; only those who play count
-    ldx #HOMER_SLOT
-    ldy #BART_SLOT
+    lda seat_who
+    asl
+    asl
+    tay
+    lda seat_who + 2
+    asl
+    asl
+    tax
     lda seat_state
     beq :+
-    ldy #HOMER_SLOT
+    txy
 :   lda seat_state + 2
     beq :+
-    ldx #BART_SLOT
+    tyx
 :
     lda $3000 + $A7             ; (the arcade's page, in the SA-1's own RAM)
     and #$00FF
@@ -1070,7 +1288,29 @@ draw_objects:
     dex
     dex
     bpl :-
-    lda #FACES_OAM
+    ; their tiles are the seats', their palettes the characters'
+    lda seat_who
+    asl
+    tax
+    ldy #$0000
+@face:
+    lda f:face_attributes,x
+    ora oam + 2,y
+    sta oam + 2,y
+    iny
+    iny
+    iny
+    iny
+    cpy #FACES_OAM
+    beq @faces_done
+    cpy #FACES_OAM / 2
+    bne @face
+    lda seat_who + 2
+    asl
+    tax
+    bra @face
+@faces_done:
+    tya
 @faces:
     sta oam_at
     ldx #$0000
@@ -1710,12 +1950,169 @@ light:
 
 ; ---- the status bars ----
 
+; the seats' faces and their bars' colours when a character has changed: with the frames' cells in the vertical blank,
+; once those leave the time for it
+ask_faces:
+    .a16
+    lda seat_who
+    cmp faces_of
+    bne :+
+    lda seat_who + 2
+    cmp faces_of + 2
+    beq @done
+:   lda late_from
+    bne @done
+    lda queued
+    cmp #16 * (BLOCKS_WITH_COLUMN - 1) + 1
+    bcs @done
+    ldx #$0000
+    jsr @face
+    ldx #$0002
+@face:
+    jsr put_box
+    ; its two rows of 8 tiles
+    lda seat_who,x
+    sta faces_of,x
+    xba
+    asl                         ; 512 bytes a character
+    clc
+    adc #.loword(face_tiles)
+    ldy queued
+    sta cells_queue + 2,y
+    clc
+    adc #$0100
+    sta cells_queue + 10,y
+    txa
+    beq :+
+    lda #$0080
+:   clc
+    adc #SPRITE_TILES
+    sta cells_queue,y
+    clc
+    adc #$0100
+    sta cells_queue + 8,y
+    lda #^face_tiles
+    sta cells_queue + 4,y
+    sta cells_queue + 12,y
+    lda #$0100
+    sta cells_queue + 6,y
+    sta cells_queue + 14,y
+    tya
+    clc
+    adc #$0010
+    sta queued
+@done:
+    rts
+
+; the box of the seat X (0 or 2) on the bars' map: its character's, with a hole for the head, which is behind the layer
+put_box:
+    .a16
+    phx
+    ldy #BART_BAR
+    txa
+    beq :+
+    ldy #HOMER_BAR
+    lda #24
+:   sta work
+    lda seat_who,x
+    asl
+    asl
+    asl
+    asl
+    sta work_2
+    asl
+    adc work_2
+    adc work
+    tax                         ; 24 bytes a box
+    lda #$0004
+    sta work
+@row:
+.repeat 3, column
+    lda f:face_boxes + 2 * column,x
+    sta hud_map + 2 * column,y
+.endrepeat
+    txa
+    clc
+    adc #$0006
+    tax
+    tya
+    clc
+    adc #64
+    tay
+    dec work
+    bne @row
+    inc hud_dirty
+    plx
+    rts
+
+; the same at once, with the screen off
+load_faces:
+    .a16
+    ldx #$0002
+@face:
+    phx
+    jsr put_box
+    ldy #SPRITE_TILES
+    txa
+    beq :+
+    ldy #SPRITE_TILES + $0080
+:   sty $2116
+    lda seat_who,x
+    sta faces_of,x
+    xba
+    asl
+    clc
+    adc #.loword(face_tiles)
+    sta $4302
+    pha
+    lda #$1801
+    sta $4300
+    BYTE_A
+    lda #$80
+    sta $2115
+    lda #^face_tiles
+    sta $4304
+    ldx #$0100
+    stx $4305
+    lda #$01
+    sta $420B
+    WORD_A
+    tya
+    clc
+    adc #$0100
+    sta $2116
+    pla
+    clc
+    adc #$0100
+    sta $4302
+    lda #$0100
+    sta $4305
+    BYTE_A
+    lda #$01
+    sta $420B
+    WORD_A
+    plx
+    dex
+    dex
+    bpl @face
+    rts
+
 ; what of them has changed, a part a frame: the players' lives, points and vitality, the credits, what an empty seat says
 BART_BAR = 2 * 1                ; their columns in the map, 2 bytes each
 CREDIT_BAR = 2 * 12
 HOMER_BAR = 2 * 22
 status_bars:
     .a16
+    lda seat_who
+    asl
+    tax
+    lda f:bar_colours,x
+    sta seat_colours
+    lda seat_who + 2
+    asl
+    tax
+    lda f:bar_colours,x
+    sta seat_colours + 2
     ; one a frame, in turn
     lda frame_count
     lsr
@@ -1819,7 +2216,27 @@ status_bar:
     clc
     adc #64 + 2 * HUD_BAR_COLUMN
     sta text_at
-    stz work_2                  ; the piece
+    lda seat_state,y
+    cmp #$0006
+    bne :+
+    ; one that chooses its character (select.s): the time it has, in the bar
+    ldx #TEXT_PICK
+    lda #$0004
+    jsr put_words
+    lda text_at
+    clc
+    adc #64 - 8
+    sta text_at
+    ldx #TEXT_PICK_SECONDS
+    lda #$0004
+    jsr put_words
+    lda text_at
+    sec
+    sbc #64
+    sta text_at
+    ldx #TEXT_NONE
+    bra @words
+:   stz work_2                  ; the piece
     lda f:$004214
     sta work
 @piece:
@@ -1878,14 +2295,33 @@ status_bar:
     adc #64 * 3 - 2 * (HUD_BAR_COLUMN + 4)
     sta text_at                 ; (its fifth row's first column)
     lda #$000A
+    ; falls through
+
+; A letters of the table 'texts' at X, on the bars' map at text_at. Y: the seat
+put_words:
     sta work
-:   lda f:texts,x
+@each:
+    lda f:texts,x
     and #$00FF
-    cmp #$00FF
-    bne :+
+    cmp #$00FE
+    bcc @letter
+    beq @tens
     lda seat_seconds,y          ; the seconds it has
     inc a
-:   clc
+    cmp #10
+    bcc :+
+    lda #$0000
+:   inc a
+    bra @letter
+@tens:
+    lda seat_seconds,y
+    cmp #$0009
+    bne :+
+    lda #$0002
+    bra @letter
+:   lda #HUD_BLANK - $20FF
+@letter:
+    clc
     adc #$20FF
     phx
     ldx text_at
@@ -1895,7 +2331,7 @@ status_bar:
     inc text_at
     inc text_at
     dec work
-    bne :--
+    bne @each
     rts
 
 ; ---- the vertical blank ----
@@ -1917,7 +2353,10 @@ nmi_fast:
     plb
     lda $4210
     WORD_A
-    lda trapped_at
+    lda reel_on
+    beq :+
+    jmp reel_nmi
+:   lda trapped_at
     beq :+
     BYTE_A                  ; the arcade's code came to some that is not translated: the back turns red (fight.s)
     lda #$80
@@ -1950,6 +2389,7 @@ nmi_fast:
     lda #$01
     sta $420B
     WORD_A
+    jsr copy_colours
     jsr copy_cells
     jsr copy_column
     jsr copy_others
@@ -1975,18 +2415,21 @@ nmi_fast:
     xba
     sta $2110
     ; what hangs over the street
-    stz $420C
     lda light_level
     ora #$E0
     sta $2132
     lda light_layers
     sta $2131
-    lda hang_shown
+    lda over_on
     beq :+
-    lda #$C0
+    lda #$20
+:   ldy hang_shown
+    beq :+
+    ora #$C0
     sta $420C
     bra :++
-:   lda #(LAYER_B_MAP >> 8) | 1
+:   sta $420C
+    lda #(LAYER_B_MAP >> 8) | 1
     sta $2107
 :   lda #$0F
     sta $2100
@@ -1994,6 +2437,7 @@ nmi_fast:
     stz frame_ready
     inc frame_count
 @late:
+nmi_done:
     plb
     pld
     ply
@@ -2016,7 +2460,12 @@ copy_cells:
     lda #$1801
     sta $4300
     ldx #$0000
+    ; (420C with it: none but the glow's, which must not begin in the middle of a screen when the copies take longer than
+    ; the vertical blank: its table would be read from where the last screen left it)
     ldy #$0001
+    lda over_on
+    beq @run
+    ldy #$2001
 @run:
     lda cells_queue,x
     sta $2116
@@ -2026,7 +2475,7 @@ copy_cells:
     sta $4304                   ; (4305 too, written again)
     lda cells_queue + 6,x
     sta $4305
-    sty $420B                   ; (420C: none)
+    sty $420B
     txa
     clc
     adc #$0008
@@ -2039,11 +2488,52 @@ copy_cells:
 @none:
     rts
 
-; a palette, the status bars, a row of the shutter
-copy_others:
+; GAME OVER's glow, the colours' fade, a palette: before all, while no line's HDMA can come between a colour's writes
+copy_colours:
     .a16
+    lda over_on
+    beq @colours
+    dec over_wait
+    bne :+
+    lda #OVER_STEP
+    sta over_wait
+    lda over_step
+    clc
+    adc #$0004
+    and #$003F
+    sta over_step
+:   ldx over_step
+    lda f:over_glow,x
+    sta over_table + 13
+    lda f:over_glow + 2,x
+    sta over_table + 18
+    lda f:hud_palettes + 2 * 13
+    sta over_table + 3
+    lda f:hud_palettes + 2 * 14
+    sta over_table + 8
+    lda fade_job
+    beq @colours
+    ldy #$2200                  ; from 'faded' to the colours,
+    cmp #$0001
+    bne :+
+    ldy #$3B80                  ; or back
+:   sty $4300
+    lda #.loword(faded)
+    sta $4302
+    lda #FADED_BYTES
+    sta $4305
+    BYTE_A
+    lda #^faded
+    sta $4304
+    lda #16
+    sta $2121
+    lda #$01
+    sta $420B
+    WORD_A
+    stz fade_job
+@colours:
     lda palette_job
-    beq @bars
+    beq @done
     sta $4302
     lda palette_to
     BYTE_A
@@ -2058,7 +2548,35 @@ copy_others:
     sta $420B
     WORD_A
     stz palette_job
-@bars:
+@done:
+    rts
+
+; the status bars, a row of the shutter
+copy_others:
+    .a16
+    ; the two bars' colours, their characters' (the first of the palettes 0 and 1)
+    ldx seat_colours
+    ldy seat_colours + 2
+    BYTE_A
+    lda #1
+    sta $2121
+    txa
+    sta $2122
+    WORD_A
+    txa
+    xba
+    BYTE_A
+    sta $2122
+    lda #5
+    sta $2121
+    tya
+    sta $2122
+    WORD_A
+    tya
+    xba
+    BYTE_A
+    sta $2122
+    WORD_A
     lda #$1801
     sta $4300
     lda #$0080
@@ -2201,6 +2719,7 @@ nothing:
 
 ; until the SA-1 has done what SA1_JOB asks for
 SA1_JOB = $3700                 ; in its own RAM: 0 when it has
+PICK = $3702                    ; and for start_fight the seats' characters: 0 Marge, 1 Homer, 2 Bart, 3 Lisa, 4 nobody
 wait_for_sa1:
     lda SA1_JOB
     bne wait_for_sa1
@@ -2248,14 +2767,19 @@ sa1_start:
 .assert WAIT_CODE_BYTES <= 16, error, "wait_code"
 .include "fight.s"
 .include "sound.s"
+.include "reel.s"
+.include "select.s"
+.include "story.s"
 
 .rodata
 zero:       .byte 0
 ninth_bits: .byte $01, $04, $10, $40
 ; the pad's right 1, left 2, down 4, up 8 to the arcade's left 1, right 2, up 4, down 8
 joystick:   .word 0, 2, 1, 0,  8, 10, 9, 8,  4, 6, 5, 4,  0, 2, 1, 0
-.ifdef DEMO
 demo_script:
+.ifdef PADS
+.include "pads.inc"
+.else
 .include "demo.inc"
 .endif
 .include "tables.inc"

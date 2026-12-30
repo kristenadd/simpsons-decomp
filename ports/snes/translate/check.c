@@ -21,6 +21,7 @@ static uint8_t wram[0x20000], sa1_registers[0x100];
 static uint32_t arithmetic_a, arithmetic_low, arithmetic_rest;     /* 2251, 2306, 2308 */
 static int fault;
 
+static uint8_t g_blocks[4] = { 0, 1, 2, 3 };
 static uint8_t rd(uint32_t a)
 {
 	const uint32_t bank = a >> 16 & 0xFF, low = a & 0xFFFF;
@@ -43,7 +44,11 @@ static uint8_t rd(uint32_t a)
 			if ((long)at < rom_size) return rom[at];
 		}
 	}
-	if (bank >= 0xC0 && (long)(a & 0x3FFFFF) < rom_size) { clocks += on_sa1 ? 2 : 8; return rom[a & 0x3FFFFF]; }     /* the cartridge in banks of 64 KB */
+	if (bank >= 0xC0)               /* the cartridge in banks of 64 KB: four megabytes of its eight, the SA-1's 2220-2223 */
+	{
+		const long at = (long)g_blocks[bank >> 4 & 3] << 20 | (long)(a & 0xFFFFF);
+		if (at < rom_size) { clocks += on_sa1 ? 2 : 8; return rom[at]; }
+	}
 	fault = 1; return 0;
 }
 static void wr(uint32_t a, uint8_t v)

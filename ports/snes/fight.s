@@ -17,17 +17,15 @@ ARCADE_PAGE = $0000             ; the arcade's direct page (48xx)
 .import opening_far : far, over_far : far, exit_far : far, ending_story_far : far, ending_far : far
 OBJECTS = $4A40                 ; every list of the arcade's, 60 bytes an object: the 4 players, each with its second
                                 ; sprite, the 6 things thrown, the 8 enemies, the 10 of the scenery, the scenes' own
-HOMER = $4B00
-BART = $4BC0
 ENEMIES = $4F80
 SPAWNS = $7000                  ; the stage's list, where the window has code of the arcade's
 .assert SPAWNS + SPAWN_BYTES <= $75C0, error, "the stage's list is too long"
 PLAYER_VALUES = $49D0           ; 8 bytes a player: lives (a word), its vitality, whether it is in, its points (BCD)
-HOMER_VALUES = PLAYER_VALUES + 8
-BART_VALUES = PLAYER_VALUES + 16
+CHARACTER_SEATS = $4A3A         ; by character, the seat that has it (FF none)
+CONTROLS = $40                  ; on the arcade's page, 4 bytes a character
 ; the arcade's page: its phase of the stage (step_phase), and others of its variables
 PHASE = $04
-PLAYING = $50                   ; players_playing: 2 Homer, 4 Bart
+PLAYING = $50                   ; players_playing: 1 Marge, 2 Homer, 4 Bart, 8 Lisa
 PLAYER_COUNT = $57
 SCENE_RUNNING = $72
 BOSS_ARRIVED = $7C
@@ -67,6 +65,7 @@ seat_vitality:  .res 4
 seat_lives:     .res 4
 seat_points:    .res 4          ; BCD
 seat_credits:   .res 2
+seat_who:       .res 4          ; its character: 0 Marge, 1 Homer, 2 Bart, 3 Lisa
 light_off:      .res 2          ; the light goes when the boss comes: 1 on the sky, 2 on the street
 sound_count:    .res 2          ; the arcade's sound commands of the frame,
 sound_commands: .res 16         ; high byte the command
@@ -77,6 +76,9 @@ arcade_y:       .res 2
 ring_next:      .res 2          ; the next column of the street for the arcade's floor (4000: 64 columns of 32, by row)
 ENEMY_FRAME_BANK: .res 2        ; and its bank
 seat_frames:    .res 4
+seat_new:       .res 4          ; an empty seat's buttons: those that go down on this frame,
+seat_held:      .res 4          ; and down
+seat_place:     .res 2
 PALETTE_EFFECT: .res 2          ; by_hand.s's palette_request: the last that is asked for
 sa1_work:       .res 2
 sa1_work_2:     .res 2
@@ -141,6 +143,41 @@ start_fight:
     ldy #$3F00
     lda #$00FF
     mvn #^arcade_spare_ram, #$40
+    ; and what these players' characters make different (convert.py's pick_rams)
+    lda f:PICK
+    asl
+    asl
+    adc f:PICK
+    adc f:PICK + 2
+    asl
+    asl
+    tax
+    lda f:pick_rams + 2,x
+    sta a:frame_place + 2
+    lda f:pick_rams,x
+    sta a:frame_place
+    jsr apply_pick
+    ; the seats: one that nobody has shows the first character that is free
+    ldy #$0002
+@seat:
+    tyx
+    stz a:seat_held,x
+    stz a:seat_new,x
+    lda f:PICK,x
+    cmp #$0004
+    bne :++
+    lda #$0004
+    sta a:seat_state - ON_SA1,y
+    lda #$FFFF
+:   inc a
+    cmp f:PICK
+    beq :-
+    cmp f:PICK + 2
+    beq :-
+:   sta a:seat_who - ON_SA1,y
+    dey
+    dey
+    bpl @seat
     lda #START_CAMERA - 32
     sta arcade_x
     lda #START_HEIGHT
@@ -168,6 +205,56 @@ start_fight:
     bne :-
     jsr show_state
     jmp show_objects
+
+; pieces of the arcade's RAM, from frame_place: where, how many bytes, the bytes; 0 the end. (The pointer is on a direct
+; page of the SA-1's own)
+apply_pick:
+    .a16
+    .i16
+    ldy #$0000
+    phd
+    lda #.loword(frame_place) + ON_SA1
+    tcd
+@piece:
+    lda [$00],y
+    beq @end
+    tax
+    iny
+    iny
+    lda [$00],y
+    sta a:sa1_work
+    iny
+    iny
+    BYTE_A
+:   lda [$00],y
+    sta a:$0000,x
+    cpx #$4800
+    bcc @not_page
+    cpx #$4900
+    bcs @not_page
+    phx
+    pha
+    WORD_A
+    txa
+    sec
+    sbc #$4800
+    tax
+    BYTE_A
+    pla
+    sta f:ARCADE_PAGE,x         ; (48xx is the SA-1's direct page)
+    plx
+@not_page:
+    inx
+    iny
+    WORD_A
+    dec a:sa1_work
+    BYTE_A
+    bne :-
+    WORD_A
+    bra @piece
+@end:
+    pld
+    rts
 
 ; a column of the street's floor into the arcade's ring
 ring_column:
@@ -202,30 +289,38 @@ ring_column:
     inc ring_next
     rts
 
-; a pad as the arcade's four bytes of a player's controls: now, last frame's, newly pressed, held
-.macro CONTROLS pad, place
-    lda a:sa1_pads - ON_SA1 + 2 * pad
-    jsr arcade_buttons
-    BYTE_A
-    xba
-    lda <place
-    sta <place + 1
-    xba
-    sta <place
-    eor <place + 1
-    and <place
-    sta <place + 2
-    lda <place
-    and <place + 1
-    sta <place + 3
-    WORD_A
-.endmacro
-
 update_fight:
     .a16
     .i16
-    CONTROLS 1, $44             ; Homer's: he is 2P here, as the balloon over his head says
-    CONTROLS 0, $48             ; Bart's
+    ; the pads as the arcade's four bytes of a character's controls: now, last frame's, newly pressed, held
+    ldy #$0000
+@pad:
+    lda a:sa1_pads - ON_SA1,y
+    pha
+    lda a:seat_who - ON_SA1,y
+    asl
+    asl
+    sta a:seat_place
+    pla
+    jsr arcade_buttons
+    ldx a:seat_place
+    BYTE_A
+    xba
+    lda <CONTROLS,x
+    sta <CONTROLS + 1,x
+    xba
+    sta <CONTROLS,x
+    eor <CONTROLS + 1,x
+    and <CONTROLS,x
+    sta <CONTROLS + 2,x
+    lda <CONTROLS,x
+    and <CONTROLS + 1,x
+    sta <CONTROLS + 3,x
+    WORD_A
+    iny
+    iny
+    cpy #$0004
+    bne @pad
     lda <$15                    ; the arcade's count of frames
     xba
     inc a
@@ -242,14 +337,16 @@ update_fight:
     ARCADE_WORD {<$57}
     jsr seats
     lda <PLAYING
-    and #$0006
+    and #$000F
     beq @nobody                 ; all stands still until one continues
-    BYTE_A
     ldy #1
-    cmp #$06
-    bne :+
+    sta a:sa1_work
+    dec a
+    and a:sa1_work              ; (0: a bit alone)
+    beq :+
     iny
-:   tya
+:   BYTE_A
+    tya
     sta <PLAYER_COUNT
     lda <PHASE
     cmp #PHASE_PLAY
@@ -307,10 +404,10 @@ moved:
     cmp #PHASE_PLAY
     bne @free
     ; the players within this narrower screen
-    ldx #HOMER
-    jsr keep_inside
-    ldx #BART
-    jsr keep_inside
+    lda a:seat_who - ON_SA1
+    jsr player_inside
+    lda a:seat_who - ON_SA1 + 2
+    jsr player_inside
 @free:
     jsr show_objects
     lda arcade_x
@@ -326,6 +423,12 @@ moved:
 :
 stands_still:
     jmp show_state
+player_inside:
+    asl
+    tax
+    lda f:player_objects,x
+    tax
+    jmp keep_inside
 
 .ifdef HOLD_GOONS
 ; the console shows 17 cells on a line wherever they are on it, so with enough goons on the screen the ones beside it stay
@@ -543,28 +646,39 @@ points:
 ; the seats: a player whose lives are gone may continue with a credit, for some seconds or while the other plays
 seats:
     .a16
-    ldy #$0000                  ; Bart
-    ldx #BART_VALUES
+    ldy #$0000
     jsr seat
-    ldy #$0002                  ; Homer
-    ldx #HOMER_VALUES
+    ldy #$0002
 seat:
+    ldx a:sa1_pads - ON_SA1,y
+    txa
+    eor #$FFFF
+    ora a:seat_held,y
+    eor #$FFFF
+    sta a:seat_new,y
+    txa
+    sta a:seat_held,y
+    jsr seat_values
     lda a:seat_state - ON_SA1,y
     bne @out
     ; does it still play? The arcade's object goes when its last life has
     lda a:$0000,x
     bne @done
     phx
-    tyx
-    lda f:seat_objects,x
+    lda a:seat_who - ON_SA1,y
+    asl
+    tax
+    lda f:player_objects,x
     tax
     lda a:$0000,x
     plx
     and #$00FF
     bne @done
     phx
-    tyx
-    lda f:seat_bits,x
+    lda a:seat_who - ON_SA1,y
+    asl
+    tax
+    lda f:player_bits,x
     plx
     trb <PLAYING
     lda #$0002
@@ -587,7 +701,7 @@ seat:
     lda f:$400000 + sa1_pads - ON_SA1,x
     plx
     and #$1000                  ; start
-    beq @wait
+    beq @other
     ; in again, with a credit's lives
     dec a:seat_credits - ON_SA1
     lda #LIVES << 8
@@ -595,13 +709,24 @@ seat:
     stz a:$0002,x               ; not in yet: the arcade puts it in
     stz a:$0004,x               ; and no points
     phx
-    tyx
-    lda f:seat_bits,x
+    lda a:seat_who - ON_SA1,y
+    asl
+    tax
+    lda f:player_bits,x
     plx
     tsb <PLAYING
     lda #$0000
     sta a:seat_state - ON_SA1,y
+    ; the character is this seat's now
+    ldx a:seat_who - ON_SA1,y
+    tya
+    lsr
+    BYTE_A
+    sta a:CHARACTER_SEATS,x
+    WORD_A
     rts
+@other:
+    jsr other_character
 @wait:
     lda a:seat_state - ON_SA1,y
     cmp #$0002
@@ -627,6 +752,70 @@ seat:
     lda #$FF
     sta <PHASE
     WORD_A
+    rts
+
+; an empty seat's left and right: another character, that the other seat has not
+other_character:
+    .a16
+    lda a:seat_state - ON_SA1,y
+    cmp #$0004
+    bne @none
+    lda a:seat_new,y
+    and #$0300
+    beq @none
+    pha
+    ; (the one it leaves: no buttons, and no seat's)
+    lda a:seat_who - ON_SA1,y
+    tax
+    BYTE_A
+    lda #$FF
+    sta a:CHARACTER_SEATS,x
+    WORD_A
+    txa
+    asl
+    asl
+    tax
+    stz <CONTROLS,x
+    stz <CONTROLS + 2,x
+    lda a:seat_who - ON_SA1,y
+    sta a:sa1_work
+    pla
+    bit #$0200
+    beq :+
+    dec a:sa1_work
+    dec a:sa1_work
+:   inc a:sa1_work
+    tya                         ; whose the other is
+    eor #$0002
+    tax
+@next_who:
+    lda a:sa1_work
+    and #$0003
+    cmp a:seat_who - ON_SA1,x
+    beq @once_more
+    sta a:seat_who - ON_SA1,y
+    rts
+@once_more:
+    ; the way it went on
+    lda a:seat_new,y
+    bit #$0200
+    beq :+
+    dec a:sa1_work
+    dec a:sa1_work
+:   inc a:sa1_work
+    bra @next_who
+@none:
+    rts
+
+; X: where the arcade has the values of the seat Y's character
+seat_values:
+    .a16
+    lda a:seat_who - ON_SA1,y
+    asl
+    asl
+    asl
+    adc #PLAYER_VALUES
+    tax
     rts
 
 ; what the console shows besides the objects, and the frame's sounds
@@ -659,10 +848,8 @@ show_state:
     stz <$E6
     stz <$E4
     ldy #$0000
-    ldx #BART_VALUES
     jsr @seat
     ldy #$0002
-    ldx #HOMER_VALUES
     jsr @seat
     ; the arcade's queue of sounds: words in a ring from 4904 on
     ldy #$0000
@@ -691,6 +878,7 @@ show_state:
     sty a:sound_count - ON_SA1
     rts
 @seat:
+    jsr seat_values
     lda a:$0000,x
     xba
     sta a:seat_lives - ON_SA1,y
@@ -698,8 +886,10 @@ show_state:
     xba
     sta a:seat_points - ON_SA1,y
     phx
-    tyx
-    lda f:seat_objects,x
+    lda a:seat_who - ON_SA1,y
+    asl
+    tax
+    lda f:player_objects,x
     tax
     lda a:$0000,x
     and #$00FF
@@ -922,6 +1112,6 @@ arcade_buttons:
     rts
 
 .rodata
-seat_objects:   .word BART, HOMER
-seat_bits:      .word 4, 2
+player_objects: .word $4A40, $4B00, $4BC0, $4C80       ; by character
+player_bits:    .word 1, 2, 4, 8
 .code

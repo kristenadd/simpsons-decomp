@@ -115,8 +115,8 @@ Ready for its ports, which go on alongside the rest of the decompilation:
 - [ ] C that does not lean on the 053248: the work RAM kept the other way round for its big-endian values, D as A and
       B, the signed byte index, the carry as a routine's answer
 - [ ] Ports to other platforms, from `ports/sdl2/`
-- [ ] The Super Nintendo port, begun: stage 1 whole, for two players, with its boss, scenes, music and effects,
-      run by the arcade's code translated to the 65816 on an SA-1 cartridge, from the 2 players World version; the
+- [ ] The Super Nintendo port, begun: the attract mode, the select screen, the opening story and stage 1 whole,
+      for two players, with its boss, scenes, music and effects, run by the arcade's code translated to the 65816 on an SA-1 cartridge, from the 2 players World version; the
       other stages are to do (`ports/snes/README.md`)
 
 ## Getting started
@@ -384,7 +384,7 @@ runtime/sound_replaced.txt  the sound program's (its reset and its ROM test)
 ports/headless/           the game with no screen or sound, for the checks (simpsons_game_headless; with the
                           translation scaffold, simpsons_headless)
 ports/sdl2/               the game in a window, on SDL2: picture, sound, keyboard and game controllers
-ports/snes/               the Super Nintendo port, stage 1 (its README.md; 65816 and SPC700 assembly, its converters)
+ports/snes/               the Super Nintendo port, attract mode to stage 1 (its README.md; 65816 and SPC700 assembly, its converters)
 tests/controls/           the control scripts: coins, buttons, moves and pokes by frame
 tools/core/               arcade-decomp, the shared core (git submodule): the decompiler, the 053248 (konami_cpu)
                           and Z80 frontends, the analyses, the checks; its konami/reference/ holds kref and the

@@ -446,6 +446,8 @@ play_sound:
     lda #EFFECT_HALF
     bra @start
 @music:
+    ldy attract_on              ; (the attract's game has its effects alone, as the arcade's)
+    bne @no
     ldy #MUSIC
     dec                         ; 1 notes, 2 samples
     sta st_kind,y

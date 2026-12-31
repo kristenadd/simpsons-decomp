@@ -14,6 +14,8 @@ heights and recorded, its beginning and a loop. The arcade has twelve voices: wh
 the echoes give way.
 """
 import math
+import os
+import pickle
 import subprocess
 import sys
 from array import array
@@ -25,10 +27,18 @@ import wave
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 OUT = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "build/snes/data"
-WORK = ROOT / "build/snes/sound"
+WORK = ROOT / "build/snes/sound" / f"stage_{os.environ.get('SNES_STAGE', '1')}"     # (the stages' are made at the same time)
 ASSETS = ROOT / "assets/versions/simpsons2p"
-sys.path.insert(0, str(HERE))
+sys.path[:0] = [str(HERE), str(HERE.parent)]
 import driver  # noqa: E402
+import stages  # noqa: E402
+
+LATER = stages.STAGES.get(int(os.environ.get("SNES_STAGE", "1")))
+SCENE = int(os.environ.get("SNES_SCENE", "0"))      # a later stage has a set of sounds for each of its scenes
+OWN = stages.sound_scenes(int(os.environ["SNES_STAGE"]))[SCENE] if LATER else None
+if LATER:
+    WORK = WORK.with_name(f"{WORK.name}_{SCENE}")
+PREFIX = f"S{SCENE}_" if LATER else ""
 
 CLOCK = 3579545
 CHIP_RATE = CLOCK / 64
@@ -57,6 +67,29 @@ TUNES[0x9100] = 15
 EFFECTS += [0x0101, 0x5900, 0x6F00]
 STORY = (0x9100,)
 REEL = (0x8000, 0x4300, 0x4400, 0x4500)
+if os.environ.get("SNES_STAGE", "1") == "2":       # stage 2's, on a cartridge without the attract mode and the story
+    SONGS = {0x8200: (92, 52.98786, 28.8), 0x8D00: (56, 16.1936, 19.6)}
+    CAPTURE_AS = {0x8D00: 0xCD00}
+    TUNES = {0x9600: 4.4, 0x9200: 7.4, 0xA100: 16, 0x9E00: 10.5}
+    EFFECTS = [command for command in EFFECTS if command not in (0x0101, 0x5900, 0x6F00)] + [
+        0x1400, 0x1E00, 0x1F00, 0x2000, 0x4F00, 0x5C00, 0x5D00, 0x5F00, 0x6501, 0x6B00, 0x7300, 0x7400, 0x7900]
+    STORY = REEL = ()
+    PICKED += [0x9E00, 0xA100]                  # (for the room)
+# the later stages' songs, the same way: what the arcade's sound program plays, compared with itself a period later
+MUSIC = {0x8400: (60, 24.4339, 26.0), 0xA700: (47, 38.3139, 2.0), 0xA800: (100, 87.9062, 5.0),
+         0x8500: (60, 53.1679, 2.0), 0x8C00: (45, 31.8767, 10.0),
+         0x8600: (62, 26.8753, 5.0), 0x8E00: (68, 31.1168, 5.0),
+         0x9300: (46, 37.1986, 2.0), 0x9B00: (42, 24.8597, 10.0), 0xDD00: (158, 145.0562, 5.0), 0xDC00: (66, 16.6401, 42.0),
+         0x8B00: (76, 4.0, 69.0),        # (the end's: over after 67 s, then silence again and again)
+         0x9900: (85, 77.9114, 5.0), 0xAA00: (68, 15.5545, 50.0), 0xAC00: (97, 89.4519, 5.0),
+         0xA400: (80, 35.1967, 5.0), 0xA500: (205, 35.728, 161.0)}      # (the last: faster and faster until 160 s)
+if LATER:
+    SONGS = {(song & 0xFF) << 8: MUSIC[(song & 0xFF) << 8] for song in OWN.songs if song}
+    CAPTURE_AS = {0xA800: 0xE800, 0x8C00: 0xCC00}
+    TUNES = {tune: {0x9200: 7.4, 0xA100: 16, 0x9400: 9.7, 0x9500: 8.6, 0x9600: 4.4, 0x9700: 7.2, 0x9800: 7.0, 0x9A00: 15.2, 0xAB00: 14.5, 0x8300: 5.9, 0x7A00: 7.4}[tune] for tune in (0x9200, 0xA100, *OWN.tunes)}
+    EFFECTS = [command for command in EFFECTS if command not in (0x0101, 0x5900, 0x6F00, 0x1600)] + list(LATER.effects)
+    STORY = REEL = PICKED = ()
+THEN = tuple(song << 8 for song in OWN.then) if LATER else ()
 CARRIERS = {0: (3,), 1: (3,), 2: (3,), 3: (3,), 4: (2, 3), 5: (1, 2, 3), 6: (1, 2, 3), 7: (0, 1, 2, 3)}
 PAN = {0: (0, 0), 1: (1, 0.25), 2: (0.25, 1), 3: (0.8, 0.8)}
 SEMITONE = {0: 0, 1: 1, 2: 2, 4: 3, 5: 4, 6: 5, 8: 6, 9: 7, 10: 8, 12: 9, 13: 10, 14: 11}
@@ -141,9 +174,12 @@ def fm_notes(log):
     return notes
 
 
+# (where the arcade's sampled voices are, from left to right)
+SIDES = {0: (0, 0), 1: (1, 0), 2: (0.9, 0.4), 3: (0.85, 0.55), 4: (0.71, 0.71), 5: (0.55, 0.85), 6: (0.4, 0.9), 7: (0, 1)}
+
+
 def pcm_notes(log):
     registers, on, notes = [0] * 64, {}, []
-    sides = {0: (0, 0), 1: (1, 0), 2: (0.9, 0.4), 3: (0.85, 0.55), 4: (0.71, 0.71), 5: (0.55, 0.85), 6: (0.4, 0.9), 7: (0, 1)}
     for kind, time, register, value in log:
         if kind != "P":
             continue
@@ -159,7 +195,7 @@ def pcm_notes(log):
                     packed = registers[0x2A] >> voice + 4 & 1
                     length = (low | long << 8) * (2 if packed else 1)
                     rate = CLOCK / (4096 - (pitch | (high & 15) << 8))
-                    left, right = sides[registers[0x2C + (voice >> 1)] >> 3 * (voice & 1) & 7]
+                    left, right = SIDES[registers[0x2C + (voice >> 1)] >> 3 * (voice & 1) & 7]
                     if volume:
                         on[voice] = dict(on=time, off=time + int(length / rate * CLOCK), kind="pcm", height=rate,
                                          what=(a | b << 8 | c << 16, packed), length=length, left=left, right=right,
@@ -218,6 +254,7 @@ def slope(samples, rate, start, end, step=0.01):
 
 
 FM_WIDTH = 12                   # semitones an instrument's recording serves
+FM_FEWEST = 1 if os.environ.get("SNES_STAGE", "1") == "1" else 15      # the notes that are worth a recording
 FM_ATTACK = 0.085               # the seconds of its beginning, before the loop
 
 
@@ -232,10 +269,13 @@ def fm_instruments(notes, waves):
         low, high = min(heights), max(heights)
         zones = max(1, math.ceil((high - low + 1) / (FM_WIDTH if len(played) > 300 else 20)))
         edge = low
+        most = 0
         for zone in range(zones):
             top = low + (high - low + 1) * (zone + 1) / zones
             here = [note for note in played if edge - 0.5 <= note["height"] < top - 0.5 + (1 if zone == zones - 1 else 0)]
-            if here:
+            # (a few notes a little farther off are left to the next recording: the audio RAM is small)
+            if len(here) >= FM_FEWEST or here and zone == zones - 1 and not most:
+                most = max(most, len(here))
                 spread = sorted(note["height"] for note in here)
                 root = round((spread[0] + spread[-1]) / 2)
                 jobs.append((number, zone, patch, edge, root, max(note["seconds"] for note in here), len(here), here))
@@ -311,6 +351,8 @@ def pcm_instruments(notes, waves):
 PCM_LOOPS = {0x0BA2AB: (54, 16, 7000, 0.5), 0x0A0F13: (32, 16, 6000, 0.5), 0x0B44E1: (54, 16, 7000, 0.5)}
 PCM_DECAY = {0x0BA2AB: 14, 0x0B44E1: 11}
 PCM_LEFT_OUT = {0x0C704C, 0x0E0CA9, 0x06856C, 0x0F37E0}       # a swell of more than a second, five times in a turn; three heard once a turn
+if os.environ.get("SNES_STAGE", "1") == "2":
+    PCM_LEFT_OUT |= {0x10BEB8, 0x0F86D8}                              # (twice and once in a turn)
 PCM_LONGEST = 0.34
 PCM_RARE = 0.16
 PCM_RARE_RATE = 10000
@@ -355,6 +397,24 @@ def give_voices(notes, period):
     return dropped
 
 
+def instrument_of(note, fm, pcm):
+    """What plays the note, or None"""
+    if note["kind"] == "fm":
+        zones = fm[note["what"]]
+        return ([found for edge, found in zones if edge - 0.5 <= note["height"]][-1:] or [zones[0][1]])[0]
+    return pcm.get(note["what"])
+
+
+def split(songs, fm, pcm):
+    """The names of the instruments there are from the scene's start on, those of them that stay when others take the room of the rest
+    (stages.py's then), and those others"""
+    used = {command: {instrument_of(note, fm, pcm)["name"] for note in played if instrument_of(note, fm, pcm)} for command, (played, _) in songs.items()}
+    if not THEN:
+        return set().union(*used.values()), set(), set()
+    during, new = THEN
+    return set().union(*(names for command, names in used.items() if command != new)), used[during], used[new] - used[during]
+
+
 def song_events(notes, period, after, fm, pcm, places, waves):
     """The song as the driver reads it: its beginning, then what repeats"""
     notes = [note for note in notes if note["kind"] == "fm" or note["what"] in pcm]
@@ -362,14 +422,14 @@ def song_events(notes, period, after, fm, pcm, places, waves):
     events = []
     # it repeats from a place in its first turn that is the same in the second: past the longest note
     turn = round(period / TICK)
-    start = next(note["at"] for note in notes if note["at"] > after) - 0.002
+    # (a song that ends has none past it: its silence repeats)
+    start = next((note["at"] for note in notes if note["at"] > after), after) - 0.002
     begin = round(start / TICK)
     for note in notes:
         if note["voice"] is None:
             continue
         if note["kind"] == "fm":
-            instrument = [found for edge, found in fm[note["what"]] if edge - 0.5 <= note["height"]][-1:] or [fm[note["what"]][0][1]]
-            instrument = instrument[0]
+            instrument = instrument_of(note, fm, pcm)
             pitch = instrument["rate"] * 2 ** ((note["height"] - instrument["root"]) / 12) / RATE
         else:
             instrument = pcm[note["what"]]
@@ -409,23 +469,11 @@ def song_events(notes, period, after, fm, pcm, places, waves):
     return head, body, dropped
 
 
-class Rom:
-    """What the console hands over: pieces in banks of 64 KB, 65520 bytes in each, a multiple of 48 (what is handed over at once never crosses into the next)"""
-    def __init__(self):
-        self.data = bytearray()
+NOTES_WINDOW = 3584             # how far back a song's packed notes look (sound.s)
 
-    @staticmethod
-    def place(offset):
-        return offset // 0xFFF0 << 16 | offset % 0xFFF0
 
-    def add(self, piece):
-        """The piece's offset: place() tells where a byte of it is"""
-        assert len(piece) % 48 == 0
-        self.data += piece
-        return len(self.data) - len(piece)
-
-    def bytes(self):
-        return (b"\xFF" * 16).join(bytes(self.data[at:at + 0xFFF0]) for at in range(0, len(self.data), 0xFFF0))
+def pack_notes(data, *more):
+    return subprocess.run([str(ROOT / "build/snes/sound_notes"), str(NOTES_WINDOW), *more], input=data, stdout=subprocess.PIPE, check=True).stdout
 
 
 def heard(samples, rate, least=40):
@@ -435,14 +483,49 @@ def heard(samples, rate, least=40):
     return (loud[0] / rate, (loud[-1] + step) / rate) if loud else None
 
 
+def make_instruments(songs):
+    """The songs' instruments and their waves; a later stage's with as much of them as the audio RAM has room for (SQUEEZE)"""
+    global FM_FEWEST, PCM_LONGEST, PCM_RATE
+    notes = [note for played, _ in songs.values() for note in played]
+    for FM_FEWEST, PCM_LONGEST, PCM_RATE in SQUEEZE if LATER else ((FM_FEWEST, PCM_LONGEST, PCM_RATE),):
+        waves = Waves()
+        fm = fm_instruments([note for note in notes if note["kind"] == "fm"], waves)
+        pcm = pcm_instruments([note for note in notes if note["kind"] == "pcm"], waves)
+        made = waves.run()
+        first, stay, new = split(songs, fm, pcm)
+        size, count = max((sum(len(made[name][1]) for name in names) + 96, len(names)) for names in (first, stay | new))
+        count = max(len(first), len(stay | new))
+        if size <= driver.END - driver.SAMPLES - (4608 if LATER and OWN.held else 0) and driver.STREAMS + count <= 64:
+            break
+        print(f"{count} instruments of {size} bytes: too much, once more")
+    return fm, pcm, made
+
+
+# the fewest notes an FM instrument is recorded for, the seconds of a sample at most, and its rate
+SQUEEZE = ((15, 0.34, 12500), (30, 0.34, 12500), (30, 0.30, 12500), (40, 0.30, 11500), (60, 0.27, 11000), (80, 0.24, 10500), (120, 0.21, 10000), (200, 0.18, 9000))
+
+
+def held_sound(waves):
+    """The scene's sound that goes on and on, a sample the arcade's chip repeats itself: its levels, its rate"""
+    if not LATER or not OWN.held:
+        return None
+    command, levels = OWN.held
+    note = pcm_notes(read_log(capture(command, 3)))[0]
+    start, packed = note["what"]
+    play("held", "".join(f"P 0 {register:02X} {value:02X}\n" for register, value in (
+        (0x2F, 2), (0x2A, 0x10 if packed else 0), (0x2C, 4), (8, 0xC0), (9, 0x0F), (10, note["length"] // (1 + packed) & 255),
+        (11, note["length"] // (1 + packed) >> 8), (12, start & 255), (13, start >> 8 & 255), (14, start >> 16), (15, 127), (0x28, 1))),
+         note["length"] / CHIP_RATE + 0.05)
+    count = 16 * round(note["length"] / 16)
+    waves.add(WORK / "held.wav", "held", CHIP_RATE * count / note["length"], 0, count, loop=count)
+    return levels, note["height"] * count / note["length"]
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     WORK.mkdir(parents=True, exist_ok=True)
-    waves = Waves()
     songs = {command: song_notes(command) for command in SONGS}
-    notes = [note for played, _ in songs.values() for note in played]
-    fm = fm_instruments([note for note in notes if note["kind"] == "fm"], waves)
-    pcm = pcm_instruments([note for note in notes if note["kind"] == "pcm"], waves)
+    fm, pcm, instruments = make_instruments(songs)
 
     # the effects and the short tunes: recordings of what the arcade plays
     tables = {}
@@ -450,7 +533,7 @@ def main():
         rows = line.strip().split("\n")
         if rows[0].endswith("] table"):
             tables[rows[0][1:-7]] = [int(value, 16) for row in rows[1:] if row.startswith("u8 ") for value in row.split()[1:]]
-    pieces = {}
+    pieces, waves = {}, Waves()
     with ThreadPoolExecutor(8) as pool:
         names = dict(zip(EFFECTS + list(TUNES), pool.map(lambda command: capture(command, 5 if command in EFFECTS else TUNES[command] + 4),
                                                          EFFECTS + list(TUNES))))
@@ -474,34 +557,55 @@ def main():
             count = loop + 16 * round(TURNING[command] * wanted / 16)
         waves.add(f"{name}.wav", f"{command:04X}", wanted, start, count, fade=0 if turn else int(wanted * 0.02))
         pieces[command] = wanted, count, loop, high
-    made = waves.run()
+    held = held_sound(waves)
+    made = {**instruments, **waves.run()}
 
     # the audio RAM: the driver, its tables, the instruments
-    image = driver.Image()
+    image = driver.Image(round(held[1] / RATE * 4096) if held else 0)
     places = {}
-    for instrument in [found for zones in fm.values() for _, found in zones] + list(pcm.values()):
-        name = instrument["name"]
-        places[name] = image.add_sample(made[name][1], instrument["loop"], instrument["adsr"])
-    rom, reel, picked, story = Rom(), Rom(), Rom(), Rom()
-    table = []
+    if held:
+        image.add_sample(made["held"][1], 0, (0x8F, 0xE0))
+    first, stay, new = split(songs, fm, pcm)
+    every = [found for zones in fm.values() for _, found in zones] + list(pcm.values())
+
+    def put(image, names):
+        for instrument in every:
+            name = instrument["name"]
+            if name in names:
+                places[name] = image.add_sample(made[name][1], instrument["loop"], instrument["adsr"])
+    put(image, stay)
+    kept, second = image.even(), None
+    if THEN:
+        second = driver.Image()
+        put(second, stay)
+        second.even()
+        put(second, new)
+    late = {name: places[name] for name in new}
+    put(image, first - stay)
+    first_places, later_places = dict(places), {**places, **late}
+    again = {}                  # {a sound's number: the bytes that repeat}
+    sounds, table = [], []      # the sounds' data, which build.py puts in the cartridge, those the stages share once
     for command, (played, period) in songs.items():
-        head, body, dropped = song_events(played, period, SONGS[command][2], fm, pcm, places, made)
-        head_at = rom.add(head + body)
-        table.append((command, 2, 0, len(head) + len(body), head_at, len(body), 0, 0, 0))
-        print(f"{command >> 8:02X}: {len(played)} notes, {dropped} left out, {len(head) + len(body)} bytes")
+        head, body, dropped = song_events(played, period, SONGS[command][2], fm, pcm, later_places if THEN and command == THEN[1] else first_places, made)
+        # (each part for itself: the second is begun again and again)
+        packed, repeated = pack_notes(head, "more"), pack_notes(body)
+        end = bytes(-len(packed + repeated) % 48)
+        again[len(sounds)] = len(repeated + end)
+        sounds.append(packed + repeated + end)
+        table.append((command, 2, 0, len(head) + len(body), len(sounds) - 1, len(body), 0, 0, 0))
+        print(f"{command >> 8:02X}: {len(played)} notes, {dropped} left out, {len(head) + len(body)} bytes, packed {len(sounds[-1])}")
     for command, (rate, count, loop, high) in pieces.items():
         gain, data = made[f"{command:04X}"]
         data += bytes(-len(data) % 48)
-        home = story if command in STORY else reel if command in REEL else picked if command in PICKED else rom
         number, which = command >> 8, command & 255
         if command in TUNES:
             data = bytearray(data)
             if loop:
                 data[-9] &= 0xFC
-            place, turn = home.add(bytes(data)), loop // 16 * 9
+            turn = loop // 16 * 9
             kind, priority = 3, 0
         else:
-            place, turn = home.add(data), 0
+            turn = 0
             if number < 0x38:
                 kind, priority = 1, tables["effect_priorities"][number]
             elif number == 0x3F:
@@ -509,28 +613,50 @@ def main():
             else:
                 kind, priority = 0, tables["effect_priorities_40"][number - 0x40]
         volume = min(127, round(LOUDER / gain * 128))
-        table.append((command, kind, priority, len(data), place, turn, round(rate / RATE * 4096), volume, math.ceil(count / rate * 60)))
+        sounds.append(bytes(data))
+        table.append((command, kind, priority, len(data), len(sounds) - 1, turn, round(rate / RATE * 4096), volume, math.ceil(count / rate * 60)))
     (OUT / "sound_image.bin").write_bytes(image.bytes())
-    (OUT / "sound_rom.bin").write_bytes(rom.bytes())
-    (OUT / "sound_reel.bin").write_bytes(reel.bytes())
-    (OUT / "sound_picked.bin").write_bytes(picked.bytes())
-    (OUT / "sound_story.bin").write_bytes(story.bytes())
-    lines = [f"SOUND_ROM_BYTES = {len(rom.bytes())}", f"SOUND_IMAGE_BYTES = {len(image.bytes())}", f"SOUND_DRIVER_AT = {driver.START}", f"SOUND_SAMPLES_AT = {driver.SAMPLES}",
-             f"SOUND_DRIVER_BYTES = {image.program_bytes}", "sound_table:",
+    if second:
+        # (the directory and the envelopes: 48 bytes a piece, from a little before them, where the driver is the same)
+        data, before = second.bytes(), driver.TABLES - driver.START - 16
+        sounds.append(data[before:before + 528] + data[second.program_bytes + kept:])
+        table.append((0, 0, 0, 0, 0, 0, 0, 0, 0))
+    with (OUT / "sounds.pk").open("wb") as out:
+        pickle.dump([(sound, again.get(number, row[5])) for number, (sound, row) in enumerate(zip(sounds, table))], out)
+    lines = [f"NOTES_WINDOW = {NOTES_WINDOW}"] if not SCENE else []
+    lines += [f"{PREFIX}SOUND_IMAGE_BYTES = {len(image.bytes())}"]
+    if not SCENE:
+        lines += [f"SOUND_DRIVER_AT = {driver.START}", f"SOUND_SAMPLES_AT = {driver.SAMPLES}", f"SOUND_DRIVER_BYTES = {image.program_bytes}"]
+    if second:
+        table.pop()
+        lines += [f"LATE_SOUND = {PREFIX}SOUND_{len(sounds) - 1}", f"LATE_PIECES = {len(sounds[-1]) // 48}", f"LATE_TABLES_AT = {driver.TABLES - 16}",
+                  f"LATE_SAMPLES_AT = {driver.SAMPLES + kept}", f"LATE_DURING = ${THEN[0] >> 8:04X}", f"LATE_SONG = ${THEN[1] >> 8:04X}"]
+        print(f"then {len(sounds[-1])} bytes of others, {len(stay)} instruments stay")
+    if held:
+        # its volumes left and right, by its level
+        scale = LOUDER / made["held"][0] * 128
+        lines.append("held_volumes: .word " + ", ".join(f"${min(127, round(scale * volume / 127 * right)) << 8 | min(127, round(scale * volume / 127 * left)):04X}"
+                                                      for volume, (left, right) in ((volume, SIDES[side]) for volume, side in held[0])))
+    head = len(lines)
+    lines += [f"{PREFIX}sound_table:",
              "; the command, its kind and priority, its pieces of 48 bytes, where it is, where it goes on (pieces of the turn, 0: it ends), pitch, volume, frames"]
-    for command, kind, priority, size, offset, turn, pitch, volume, frames in sorted(table, key=lambda row: row[1]):
-        base = "SOUND_STORY" if command in STORY else "SOUND_REEL" if command in REEL else "SOUND_PICKED" if command in PICKED else "SOUND_ROM"
-        place, again = rom.place(offset), rom.place(offset + size - turn)
-        lines.append(f"    .word ${command >> 8 | (command & 255) << 8:04X}, ${priority << 8 | kind:04X}, {size // 48}, ${place & 0xFFFF:04X}, "
-                     f".loword(^{base} + {place >> 16}), ${again & 0xFFFF:04X}, .loword(^{base} + {again >> 16}), {turn // 48}, "
+    for command, kind, priority, size, number, turn, pitch, volume, frames in sorted(table, key=lambda row: row[1]):
+        lines.append(f"    .word ${command >> 8 | (command & 255) << 8:04X}, ${priority << 8 | kind:04X}, {size // 48}, .loword({PREFIX}SOUND_{number}), "
+                     f".loword(^{PREFIX}SOUND_{number}), .loword({PREFIX}SOUND_{number}_AGAIN), .loword(^{PREFIX}SOUND_{number}_AGAIN), {turn // 48}, "
                      f"${pitch:04X}, {volume}, {min(frames, 32767)}")
     # each command's row (from 1, 0 none), and each of the group 3F's
     rows = {command: number for number, (command, *_) in enumerate(sorted(table, key=lambda row: row[1]), 1)}
     for name, numbers in (("sound_by_command", [next((rows[command] for command in rows if command >> 8 == number != 0x3F), 0) for number in range(256)]),
                           ("sound_by_which", [rows.get(0x3F00 | which, 0) for which in range(64)])):
-        lines += [f"{name}:"] + ["    .byte " + ", ".join(map(str, numbers[at:at + 32])) for at in range(0, len(numbers), 32)]
+        lines += [f"{PREFIX}{name}:"] + ["    .byte " + ", ".join(map(str, numbers[at:at + 32])) for at in range(0, len(numbers), 32)]
+    if LATER:
+        # one piece, as sound.s has it in RAM: the two indices, then the rows
+        rest = next(index for index, line in enumerate(lines) if line.endswith("sound_by_command:"))
+        lines = lines[:head] + [f"{PREFIX}sound_set:"] + lines[rest:] + lines[head:rest]
+        if len(rows) > 144:
+            raise SystemExit(f"{len(rows)} sounds in a set")
     (OUT / "sound.inc").write_text("\n".join(lines) + "\n")
-    print(f"sound: {len(image.bytes())} bytes of audio RAM, {len(rom.data) // 1024} KB handed over, {len(reel.data) // 1024} KB with the attract mode, {len(picked.data) // 1024} KB of Marge's and Lisa's")
+    print(f"sound: {len(image.bytes())} bytes of audio RAM, {sum(map(len, sounds)) // 1024} KB handed over")
     for instrument in sorted([found for zones in fm.values() for _, found in zones] + list(pcm.values()), key=lambda one: -len(made[one["name"]][1])):
         print(f"  {instrument['name']}: {len(made[instrument['name']][1])} bytes, {instrument['uses']} notes, {instrument}")
 

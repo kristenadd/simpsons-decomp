@@ -217,3 +217,11 @@ food_jump_out_start
 food_jump_out_bounce
 food_jump_out_expire
 food_jump_out_vanish
+hurry_up
+hurry_up_enter
+hurry_up_next_player
+hurry_up_go_to_player
+hurry_up_hit
+hurry_up_after_hit
+hurry_up_check_scroll
+hurry_up_vanish

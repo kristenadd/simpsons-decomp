@@ -20,6 +20,8 @@ stack holds. Where ways meet, the later one is made to fit. What is live says wh
 Entered with 8 bits, A high and B low (what a table calls), or with A low where A alone is passed.
 """
 import bisect
+import dataclasses
+import os
 import re
 import sys
 from collections import defaultdict
@@ -43,7 +45,8 @@ TABLE_JUMPS = {0x07C78A: (0x07C78C, 0x07C798)}       # check_enemy_limit: hold_s
 
 # after these the carry is clear, though they do not set it: a table's handlers have the one of the ASLA that found them
 # there. wrestler_blink_out's ANDA, for its RORA; remove_off_screen's first LDA, when it finds the object gone
-CARRY_CLEAR = {0x0213B8, 0x07CE44}
+# krusty_balloon_throw_spread's SEX, for its ROLB: the ASLA before the table's jump again
+CARRY_CLEAR = {0x0213B8, 0x07CE44, 0x026A58}
 
 
 class Unsupported(Exception):
@@ -53,7 +56,7 @@ class Unsupported(Exception):
 def parts(instruction):
     """(core, register): LDA is (ld, A), CLRD (clr, D), NEGW (neg, W), SEX (sex, '')"""
     name = instruction.mnemonic
-    if instruction.condition is not None or name in ("sex", "mul", "div", "tfr", "exg", "setln", "nop", "abx", "daa", "bsr",
+    if instruction.condition is not None or name in ("sex", "mul", "div", "tfr", "exg", "setln", "nop", "abx", "daa", "bsr", "bmove",
                                                      "lbsr", "jsr", "jmp", "bra", "lbra", "rts", "rti", "lmul", "dbjnz", "dxjnz", "bset"):
         return name, ""
     if name.startswith(("push", "pul")):
@@ -120,6 +123,10 @@ def uses_and_defines(instruction):
     if core == "tfr":
         operand = instruction.operands[0]
         return used | set(halves(operand.source)), set(halves(operand.destination))
+    if core == "exg" and instruction.operands[0].source + instruction.operands[0].destination in ("AB", "BA"):
+        return used | set("AB"), set("AB")
+    if core == "bmove":
+        return used | set("XYU"), set("XYU")
     if core in ("dbjnz", "dxjnz"):
         own = set(core[1].upper())
         return used | own, own | set("ZNV")
@@ -900,7 +907,7 @@ class Writer:
             if operand.mode == "immediate":
                 self.width(state, True)
                 state.low = "B"
-                self.emit(f"lda #${operand.value:04X}")
+                self.emit(f"lda #${in_window(self.place, operand.value) if self.place in self.TABLES_IN_D else operand.value:04X}")
                 self.set_flags(state, "D")
                 return
             text, after = self.locate(state, operand, live - {"A", "B"}, True)
@@ -940,12 +947,17 @@ class Writer:
         self.set_flags(state, register)
         after()
 
+    # (a table's place in D)
+    TABLES_IN_D = {0x3C8F6, 0x35434}
+
     def load_index(self, state, register, operand, live):
         name = {"X": "x", "U": "y", "Y": None}[register]
         if operand.mode == "immediate":
             value = operand.value
             if 0x4800 <= value < 0x4900:
                 value -= 0x4800
+            if 0x1850 <= value < 0x1900:
+                value += 0x2700
             value = in_window(self.place, value)
             if name:
                 self.emit(f"ld{name} #${value:04X}")
@@ -989,7 +1001,8 @@ class Writer:
                 self.keep(state)
             text, after = self.locate(state, operand, live, True)
             self.width(state, True)
-            self.emit({"X": "txa", "U": "tya", "Y": f"lda <${HOME_Y:02X}"}[register])
+            lent = operand.reg == "Y" and text is not None and text.endswith(",y")      # (the index U is in has Y meanwhile: locate)
+            self.emit({"X": "txa", "U": f"lda <${POINTER:02X}" if lent else "tya", "Y": f"lda <${HOME_Y:02X}"}[register])
             self.emit("xba")
             self.emit(f"sta {text}")
             after()
@@ -1124,6 +1137,31 @@ class Writer:
     def compare_index(self, state, register, operand, live, following):
         name = {"X": "x", "U": "y"}.get(register)
         signed = following is not None and following.condition is not None and following.condition.upper() in SIGNED
+        if register == "Y" and operand.mode == "immediate" and operand.value == 0 and not live & {"C", "V"} \
+                and not signed:
+            busy = live & {"A", "B"}
+            if busy:
+                self.keep(state)
+            self.width(state, True)
+            self.emit(f"lda <${HOME_Y:02X}")
+            state.low = "B"
+            self.set_flags(state, None)
+            if busy:
+                self.back(state, live)
+            return
+        if register == "Y" and operand.mode != "immediate" and not live & {"A", "B", "V"} and not signed:
+            text, after = self.locate(state, operand, live, True)
+            self.width(state, True)
+            self.emit(f"lda {text}")
+            after()
+            self.emit("xba")
+            state.low = "B"
+            self.set_flags(state, None, over=None)
+            self.emit(f"cmp <${HOME_Y:02X}")
+            state.carry = 0
+            if live & {"C"}:
+                raise Unsupported(f"compare {register} {operand.text}: the carry")
+            return
         if live & {"V"} and not signed or name is None and not signed:
             raise Unsupported(f"compare {register} {operand.text}")
         compared = f"#${operand.value:04X}" if operand.mode == "immediate" else f"<${KEEP:02X}"
@@ -1197,9 +1235,14 @@ class Writer:
             by_u = Operand_(operand)
             by_u.kind, by_u.reg, by_u.disp = "offset", "U", operand.disp
             self.change(state, core, by_u, live, wide)
-            self.emit(f"ldy <${POINTER:02X}")
             if live & {"Z", "N"}:
-                raise Unsupported(f"flags of {core} {operand.text}")
+                self.retest(state)
+                self.emit("php")
+                self.emit(f"ldy <${POINTER:02X}")
+                self.emit("plp")
+                self.set_flags(state, None)
+                return
+            self.emit(f"ldy <${POINTER:02X}")
             self.lost(state)
             return
         if text is None and operand.indirect and operand.kind == "extended" and wide and core in ("inc", "dec") \
@@ -1238,6 +1281,20 @@ class Writer:
                     self.emit(f"lda <${KEEP_D:02X}")
                     state.low = "B"
                     self.lost(state)
+                return
+            if core == "clr" and operand.indirect and operand.kind == "offset" and operand.reg == "X" and operand.disp >= 0 \
+                    and not wide and not live & FLAGS:
+                if not free:
+                    self.keep(state)
+                self.width(state, True)
+                for line in (f"lda a:${operand.disp:04X},x", "xba", f"sta <${POINTER:02X}"):
+                    self.emit(line)
+                self.width(state, False)
+                self.emit("lda #$00")
+                self.emit(f"sta (<${POINTER:02X})")
+                self.set_flags(state, None, true=False)
+                if not free:
+                    self.back(state, live)
                 return
             raise Unsupported(f"{core} {operand.text}")
         if live & {"V"} and core != "tst":
@@ -1893,8 +1950,8 @@ class Writer:
             target = program.target(place)
             self.jump_if(state, "NE", target, program.live_in[target], frozenset())
             return state
-        if core == "st" and operand.kind == "extended" and operand.value == 0x1FC2:
-            return state            # (the board's register: which RAM the program sees)
+        if core == "st" and operand.kind == "extended" and operand.value in (0x1FC2, 0x1FB9, 0x1FBA):
+            return state            # (the board's registers: which RAM the program sees, the layers' colours)
         if core == "tst" and operand is not None and operand.mode == "indexed" and operand.reg == "Y" and not live & {"A"}:
             self.load(state, "A", operand, live)
             return state
@@ -1949,6 +2006,25 @@ class Writer:
             self.lea(state, register, operand, live)
         elif core == "tfr":
             self.transfer(state, operand.source, operand.destination, live)
+        elif core == "exg":
+            self.width(state, False)
+            state.low = "A" if state.low == "B" else "B"       # (the halves change their names)
+            state.value = {"A": "B", "B": "A"}.get(state.value)
+        elif core == "bmove":
+            # U bytes from Y on to X on
+            if live & (FLAGS | {"A", "B", "Y"}):
+                raise Unsupported("BMOVE's registers")
+            again = self.fresh()
+            self.width(state, False)
+            self.out.append(f"{again}:")
+            for line in (f"lda (<${HOME_Y:02X})", "sta a:$0000,x", "inx", f"inc <${HOME_Y:02X}", "bne :+",
+                         f"inc <${HOME_Y + 1:02X}"):
+                self.emit(line)
+            self.out.append(":")
+            self.emit("dey")
+            self.emit(f"bne {again}")
+            self.set_flags(state, None, true=False)
+            state.carry = 0
         elif core == "sex":
             self.low(state, "B")
             self.width(state, True)
@@ -2011,6 +2087,8 @@ class Writer:
             try:
                 self.at_label[entry] = self.entry_state(entry)
             except Unsupported as problem:
+                if program.owner_name(entry) in self.by_hand:
+                    continue
                 self.at_label[entry] = self.table_state()
                 if self.own is None or program.owner_name(entry) in self.own:
                     problems.append(f"{entry:06X}: {problem}   [{program.owner_name(entry)}, "
@@ -2030,6 +2108,9 @@ class Writer:
                 before = None
                 continue
             if program.owner_name(place) in self.by_hand:
+                if state is not None and place in program.names:    # (the routine before it goes on into it)
+                    self.width(state, False)
+                    self.emit(f"jmp {program.names[place]}")
                 before = place + program.code[place].length
                 state = None
                 continue
@@ -2092,6 +2173,25 @@ def owner_name(self, place):
 Program.owner_name = owner_name
 
 
+# stage_boss_turn_toward's branches on N and V, one after the other (BLT, BVS, BVS), come to N alone: a BMI and a BRA
+REPLACED = {0x03C1B7: {"text": "BMI    $61BF", "condition": "mi", "target": 0x61BF},
+            0x03C1B9: {"mnemonic": "bra", "text": "BRA    $61C0", "flow": "jump", "condition": None, "target": 0x61C0},
+            # football_player_start_charge's: the same
+            0x03C48E: {"text": "BMI    $6498", "condition": "mi", "target": 0x6498},
+            0x03C490: {"mnemonic": "bra", "text": "BRA    $6492", "flow": "jump", "condition": None, "target": 0x6492},
+            0x03C496: {"mnemonic": "bra", "text": "BRA    $6492", "flow": "jump", "condition": None, "target": 0x6492},    # (never now)
+            # football_player_run's sign of a word: its first byte's
+            0x03C4F5: {"mnemonic": "tst", "text": "TST    #$0F,X"},
+            # stage_boss_player_is_near's and its likes' distances, never less than 0, after a PULLS: without a sign the carry has it
+            **{place: {"text": f"BCC    ${target:X}", "condition": "cc"} for place, target in
+               ((0x03CF5C, 0x6F9E), (0x03C20F, 0x6223), (0x03C21F, 0x6223), (0x03A161, 0x6175), (0x03A171, 0x6175))},
+            # football_player_start_tackle's branch that a CLR before it has decided
+            0x03C674: {"mnemonic": "nop", "text": "NOP", "flow": "normal", "operands": [], "condition": None, "target": None}}
+
+# what the analysis takes for a routine's address in a table, and is not: two of barney_animations
+NOT_CODE = {0x31F7C}
+
+
 def load(set_name="simpsons2p"):
     sys.argv = [sys.argv[0], "--set", set_name]
     sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tools" / "core")]
@@ -2100,15 +2200,34 @@ def load(set_name="simpsons2p"):
     image = game_profile.rom.build_program(game_profile.rom.load_set(game_profile.ROM))
     analysis = konami_analysis.Analysis(image, konami_analysis.load_symbols(game_profile.SYMBOLS))
     analysis.run()
+    for place, change in REPLACED.items():
+        analysis.instructions[place] = dataclasses.replace(analysis.instructions[place], **change)
+    for place in NOT_CODE:
+        analysis.data_words.pop(place, None)
+    analysis.data_words[0x03BA3C] = 0x03A6F3        # stage 8's boss's 31st state, which symbols.txt's count leaves out
     names = {int(match[1], 16): match[2] for match in
              re.finditer(r"^([0-9A-F]{6})\s+func\s+(\w+)", game_profile.SYMBOLS.read_text(encoding="utf-8"), re.M)}
-    return bytes(image), analysis, {**names, **BODIES}
+    names |= BODIES
+    if STAGE > 1:
+        # a bank's vector (a LBRA to code that has no name of its own, and would be the end of the routine before it)
+        for place, name in sorted(names.items()):
+            code = analysis.instructions.get(place)
+            if code is not None and code.mnemonic == "lbra" and code.target is not None and 0x6000 <= code.target < 0x8000:
+                names.setdefault((place & ~0x1FFF) + code.target - 0x6000, f"{name}_body")
+    return bytes(image), analysis, names
+
+
+def wanted_of(unit, names):
+    """The unit's routines: its list's, and the bodies that load names"""
+    wanted = file_of(unit, "txt").read_text().split()
+    there = set(names.values())
+    return wanted + [f"{name}_body" for name in wanted if f"{name}_body" in there and f"{name}_body" not in wanted]
 
 
 # where the banks' entry vectors (a LBRA each) go, when symbols.txt has the name at the vector alone
 BODIES = {0x02136D: "wrestler_update_body", 0x024024: "stage_1_end_body",
           0x040D66: "rank_update_body", 0x078FD5: "floor_cell_under_body", 0x0790E4: "clear_enemy_objects_body",
-          0x07B164: "stage_players_still_in"}
+          0x07B164: "stage_players_still_in", 0x03CFDC: "hurry_up_body"}
 
 
 HEADER = """; made by ports/snes/translate/translate.py: do not edit
@@ -2118,6 +2237,10 @@ HEADER = """; made by ports/snes/translate/translate.py: do not edit
 .a8
 .import ARCADE_PAGE, TRAPPED
 """
+# the stage whose code and tables these are: the environment's SNES_STAGE
+STAGE = int(os.environ.get("SNES_STAGE", "1"))
+APART = 0 if STAGE == 1 else 0xFE0000      # where the stage's program sees what is not in its block (build.py)
+OUT = ROOT / "build" / "snes" / ("translated" if STAGE == 1 else f"translated{STAGE}")
 # the code is in units, each with its bank: UNIT.txt has its routines and UNIT.s what is written by hand (and here its
 # declarations). A routine another unit has is called through far_NAME; one in two units is written in both
 UNITS = {
@@ -2134,6 +2257,14 @@ UNITS = {
     "stage": """.export opening_far : far, over_far : far, exit_far : far, ending_far : far, ending_story_far : far, rank_far : far
 """,
 }
+if STAGE == 3:
+    UNITS["stage"] = UNITS["stage"].replace("rank_far : far", "rank_far : far, play_end_far : far")
+if STAGE in (5, 6, 7, 8):
+    UNITS["stage"] = UNITS["stage"].replace("rank_far : far", "rank_far : far, closing_far : far")
+if STAGE == 8:
+    UNITS["stage"] = UNITS["stage"].replace("rank_far : far", "rank_far : far, entrance_far : far, robot_story_far : far")
+if STAGE > 1:
+    UNITS["own"] = {3: ".export scroll_far : far\n", 7: ".export scroll_far : far\n"}.get(STAGE, "")      # (what no other stage has: its boss's, and its own enemies')
 # the window's 8 KB are the goons' bank, 20. Tables of other banks are laid where it or the fixed program have code, which
 # is not needed: (unit whose code their tables of code name, bank, places in the window, how far they move)
 WINDOW_BANK = 20
@@ -2153,6 +2284,7 @@ for _unit, _bank, _places in (
         ("scenery", 23, range(0x785E, 0x7BE1)),
         ("scenery", 23, range(0x7CA0, 0x8000)),
         ("scenery", 27, range(0x63C6, 0x6900)),     # the doors'
+        ("scenery", 30, range(0x7ECC, 0x7F08)),     # HURRY UP's
         ("stage", 16, range(0x7E09, 0x7EC1)),       # the wrestler's
         ("stage", 18, range(0x7700, 0x7760)),       # the stage's end's
         ("stage", 18, range(0x7962, 0x79A4)),
@@ -2170,6 +2302,203 @@ for _unit, _bank, _places in (
 def home(bank):
     """Where the cartridge's bank (32 KB) is: the first 2 MB at 00, the rest at 80"""
     return bank if bank < 0x40 else bank + 0x40
+
+
+# the tables a later stage needs, besides those that stay where stage 1 has them
+STAGE_TABLES = {
+    # Krustyland
+    2: (("own", 19, range(0x600C, 0x602B)),         # the boss's
+        ("own", 19, range(0x7903, 0x796F)),
+        ("own", 19, range(0x79F8, 0x8000)),
+        ("scenery", 21, range(0x79F1, 0x8000)),     # the doors', the vendors', the waves'
+        ("scenery", 22, range(0x7A14, 0x8000)),     # the obstacles', the rabbits'
+        ("scenery", 23, range(0x6151, 0x61A9)),     # the rides', the clown's
+        ("scenery", 23, range(0x785E, 0x7BE1)),
+        ("scenery", 23, range(0x7CA0, 0x8000)),
+        ("own", 30, range(0x78BB, 0x7B67)),         # the scripted objects'
+        ("own", 30, range(0x7FAA, 0x7FCC)),
+        ("scenery", 27, range(0x63C6, 0x685D)),     # the doors'
+        ("scenery", 30, range(0x7ECC, 0x7F08)),     # HURRY UP's
+        ("stage", 18, range(0x7700, 0x772A)),       # the stage's end's
+        ("stage", 18, range(0x77BA, 0x7830)),
+        ("stage", 18, range(0x7962, 0x79A4)),
+        ("stage", 18, range(0x7E40, 0x7E60)),
+        ("stage", 31, range(0x662E, 0x6634)),       # the actors' scripts
+        ("stage", 31, range(0x68A7, 0x69B4)),
+        ("stage", 31, range(0x7000, 0x7E5B)),
+        ("stage", 31, range(0x7F00, 0x8000)),
+        ("stage", 32, range(0x78E1, 0x7930))),      # the rank's
+    # the forest and the cemetery
+    3: (("own", 19, range(0x7930, 0x793C)),         # the lift's, the door's
+        ("own", 19, range(0x7A61, 0x7A81)),
+        ("own", 19, range(0x7CBC, 0x7CD6)),
+        ("enemies", 25, range(0x78A4, 0x78D8)),      # the props that bounce off
+        ("own", 19, range(0x7FF3, 0x7FF9)),
+        ("scenery", 21, range(0x79F1, 0x7D6C)),     # the waves', the cemetery's pieces'
+        ("scenery", 21, range(0x7E89, 0x7EDF)),
+        ("scenery", 22, range(0x7A98, 0x7BB2)),     # what lies about
+        ("scenery", 22, range(0x7C6D, 0x7DDB)),
+        ("scenery", 22, range(0x7F2B, 0x7F75)),
+        ("scenery", 23, range(0x6151, 0x61A9)),     # the food's
+        ("scenery", 23, range(0x7A00, 0x7AE6)),
+        ("own", 24, range(0x7880, 0x7B0E)),         # the zombies', the ghosts'
+        ("own", 30, range(0x78BB, 0x7B67)),         # the scripted objects', the bosses'
+        ("scenery", 30, range(0x7ECC, 0x7EDC)),     # HURRY UP's, with the boss's after it
+        ("own", 30, range(0x7EDC, 0x7F62)),
+        ("own", 30, range(0x7FAA, 0x8000)),
+        ("stage", 31, range(0x662E, 0x6634)),
+        ("stage", 31, range(0x68A7, 0x69B4)),
+        ("stage", 31, range(0x7000, 0x7E5B)),
+        ("stage", 31, range(0x7F00, 0x8000)),
+        ("stage", 32, range(0x78E1, 0x7930))),
+    # Moe's Tavern
+    4: (("scenery", 21, range(0x79F1, 0x7D80)),     # the waves', Moe's
+        ("scenery", 21, range(0x7E19, 0x7E53)),     # the props'
+        ("enemies", 21, range(0x7E6F, 0x7E7F)),     # Bleeding Gums Murphy's
+        ("scenery", 21, range(0x7F0B, 0x7F63)),     # the goon's hat's
+        ("own", 19, range(0x7CBC, 0x7CD6)),         # the balloon that is shot at
+        ("enemies", 25, range(0x78A4, 0x78D8)),
+        ("scenery", 22, range(0x7A98, 0x7B20)),     # what lies about, the counter's, what rises and comes down
+        ("scenery", 22, range(0x7BD0, 0x7C1E)),
+        ("scenery", 22, range(0x7C6D, 0x7D2F)),
+        ("scenery", 22, range(0x7D9B, 0x7DDB)),
+        ("scenery", 22, range(0x7F9B, 0x7FAB)),
+        ("scenery", 23, range(0x6151, 0x61A9)),     # the food's
+        ("scenery", 23, range(0x7A68, 0x7AE6)),
+        ("own", 24, range(0x7EA0, 0x7ED8)),         # the guests'
+        ("own", 24, range(0x7F1C, 0x8000)),
+        ("scenery", 27, range(0x6410, 0x6418)),     # the doors'
+        ("scenery", 27, range(0x64EC, 0x65B0)),
+        ("own", 30, range(0x78BB, 0x7B67)),         # the scripted objects'
+        ("own", 30, range(0x7D70, 0x7DEC)),         # the football player's
+        ("scenery", 30, range(0x7ECC, 0x7EDC)),     # HURRY UP's
+        ("own", 30, range(0x7FAA, 0x8000)),
+        ("stage", 31, range(0x662E, 0x6634)),
+        ("stage", 31, range(0x68A7, 0x69B4)),
+        ("stage", 31, range(0x7000, 0x7E5B)),
+        ("stage", 31, range(0x7F00, 0x8000)),
+        ("stage", 32, range(0x78E1, 0x7930))),
+    # the gorge
+    5: (("scenery", 21, range(0x79F1, 0x7D6C)),     # the waves'
+        ("scenery", 21, range(0x7E19, 0x7E53)),     # the props'
+        ("enemies", 25, range(0x78A4, 0x78D8)),
+        ("scenery", 22, range(0x7A98, 0x7B30)),     # what lies about, the boulder's, the rocks', what is shaken, the animals'
+        ("scenery", 22, range(0x7C6D, 0x7D2F)),
+        ("scenery", 22, range(0x7D9B, 0x7F15)),
+        ("scenery", 22, range(0x7F67, 0x7F83)),
+        ("scenery", 23, range(0x6151, 0x61A9)),     # the food's, who carries it, the birds'
+        ("scenery", 23, range(0x7A68, 0x7BC5)),
+        ("scenery", 23, range(0x7EE1, 0x7FA5)),
+        ("own", 24, range(0x7B0E, 0x7C6F)),         # the lumberjacks', the gorillas'
+        ("own", 30, range(0x78BB, 0x7B67)),         # the scripted objects'
+        ("own", 30, range(0x7DEC, 0x7ECC)),         # the bear's
+        ("scenery", 30, range(0x7ECC, 0x7EDC)),     # HURRY UP's
+        ("own", 30, range(0x7FAA, 0x8000)),
+        ("stage", 18, range(0x771A, 0x7732)),       # the stage's end's
+        ("stage", 18, range(0x77BA, 0x7830)),
+        ("stage", 18, range(0x7962, 0x7996)),
+        ("stage", 31, range(0x662E, 0x6634)),
+        ("stage", 31, range(0x68A7, 0x69B4)),
+        ("stage", 31, range(0x7000, 0x7E5B)),
+        ("stage", 31, range(0x7F00, 0x8000)),
+        ("stage", 32, range(0x78E1, 0x7930))),
+    # Dreamland
+    6: (("scenery", 21, range(0x79F1, 0x7D6C)),     # the waves'
+        ("scenery", 21, range(0x7E19, 0x7E53)),     # the props'
+        ("enemies", 21, range(0x7E7F, 0x7EA1)),     # the balls' the boss leaves
+        ("enemies", 25, range(0x78A4, 0x78D8)),
+        ("enemies", 25, range(0x7D9E, 0x8000)),     # the workers', the saxophones'
+        ("scenery", 22, range(0x7A98, 0x7B58)),     # what lies about
+        ("scenery", 22, range(0x7C6D, 0x7D2F)),
+        ("scenery", 22, range(0x7D9B, 0x7DDB)),
+        ("scenery", 22, range(0x7F2B, 0x7F75)),
+        ("scenery", 23, range(0x6151, 0x61A9)),     # the food's
+        ("scenery", 23, range(0x7A68, 0x7AE6)),
+        ("scenery", 23, range(0x7CA0, 0x7D98)),
+        ("scenery", 23, range(0x7E49, 0x7E91)),
+        ("own", 24, range(0x6FB1, 0x6FB9)),         # the knights', the cloud devils'
+        ("own", 24, range(0x7C6F, 0x7EF4)),
+        ("own", 26, range(0x72FC, 0x730C)),         # the boss's
+        ("own", 26, range(0x7754, 0x8000)),
+        ("own", 30, range(0x78BB, 0x7B67)),         # the scripted objects'
+        ("scenery", 30, range(0x7ECC, 0x7EDC)),     # HURRY UP's
+        ("own", 30, range(0x7F42, 0x8000)),
+        ("stage", 18, range(0x7732, 0x7740)),       # the stage's end's
+        ("stage", 18, range(0x77BA, 0x7830)),
+        ("stage", 18, range(0x7962, 0x7996)),
+        ("stage", 31, range(0x662E, 0x6634)),
+        ("stage", 31, range(0x68A7, 0x69B4)),
+        ("stage", 31, range(0x7000, 0x7E5B)),
+        ("stage", 31, range(0x7F00, 0x8000)),
+        ("stage", 32, range(0x78E1, 0x7930))),
+    # Channel 6
+    7: (("own", 17, range(0x7980, 0x7AA0)),         # the boss's, his helpers'
+        ("scenery", 21, range(0x79F1, 0x7D80)),     # the waves', who has the star's place
+        ("enemies", 21, range(0x7E53, 0x7E6F)),     # the posters'
+        ("scenery", 21, range(0x7F0B, 0x7F63)),     # the goon's hat's
+        ("own", 25, range(0x78A4, 0x7DB6)),     # the ninjas', the robots'
+        ("own", 25, range(0x7E62, 0x8000)),     # the lift's goons', the octopuses'
+        ("scenery", 22, range(0x7A98, 0x7B58)),     # what lies about, what is shaken
+        ("scenery", 22, range(0x7C6D, 0x7D2F)),
+        ("scenery", 22, range(0x7D9B, 0x7DDB)),
+        ("scenery", 22, range(0x7E11, 0x7F2F)),
+        ("scenery", 23, range(0x6151, 0x61A9)),     # the food's, who reads the news, the birds'
+        ("scenery", 23, range(0x7A68, 0x7AE6)),
+        ("scenery", 23, range(0x7C91, 0x7CA8)),
+        ("scenery", 23, range(0x7F51, 0x7FA5)),
+        ("own", 24, range(0x7F30, 0x7F4A)),
+        ("scenery", 27, range(0x6410, 0x64EC)),     # the doors'
+        ("own", 30, range(0x78BB, 0x7B67)),         # the scripted objects'
+        ("scenery", 30, range(0x7ECC, 0x7EDC)),     # HURRY UP's
+        ("own", 30, range(0x7FAA, 0x8000)),
+        ("stage", 18, range(0x774A, 0x7766)),       # the closing scenes'
+        ("stage", 18, range(0x77BA, 0x790A)),
+        ("stage", 31, range(0x662E, 0x6634)),
+        ("stage", 31, range(0x68A7, 0x69B4)),
+        ("stage", 31, range(0x7000, 0x7E5B)),
+        ("stage", 31, range(0x7F00, 0x8000)),
+        ("stage", 32, range(0x78E1, 0x7930))),
+    # the Springfield Nuclear Power Plant
+    8: (("own", 29, range(0x7A00, 0x7DE8)),         # Smithers', the robot's
+        ("own", 30, range(0x7D70, 0x7DEC)),
+        ("enemies", 21, range(0x7E53, 0x7E6F)),     # the posters'
+        ("enemies", 21, range(0x7D44, 0x7D60)),
+        ("scenery", 22, range(0x7A98, 0x7B58)),     # what lies about, the bombs
+        ("scenery", 22, range(0x7BB2, 0x7BD0)),
+        ("own", 19, range(0x7FF9, 0x8000)),        # the door's
+        ("own", 16, range(0x7EC1, 0x7EC5)),
+        ("scenery", 22, range(0x7C6D, 0x7D2F)),
+        ("scenery", 22, range(0x7D9B, 0x7DDB)),
+        ("scenery", 30, range(0x7ECC, 0x7EDC)),     # HURRY UP's
+        ("stage", 18, range(0x7700, 0x770A)),       # the scenes' before and after
+        ("stage", 18, range(0x7766, 0x79E4)),
+        ("stage", 31, range(0x662E, 0x6634)),
+        ("stage", 31, range(0x68A7, 0x69B4)),
+        ("stage", 31, range(0x7000, 0x7E5B)),
+        ("stage", 31, range(0x7E77, 0x8000)),
+        ("stage", 32, range(0x78E1, 0x7930))),
+}
+if STAGE > 1:
+    # the tables all the stages have stay where stage 1 has them; the rest where there is room, the largest first:
+    # the fixed program's code, then the goons' bank's own code in the window (6085-75C5, where 7000 on is the stage's list)
+    OVERLAYS = [OVERLAYS[0], ("enemies", 21, range(0x7518, 0x79F1), -0x1000), ("enemies", 23, range(0x7BE1, 0x7C91 if STAGE == 7 else 0x7CA0), -0x1000), OVERLAYS[3], ("scenery", 0x3B, range({3: 0xF415, 4: 0xF411, 6: 0xF413}.get(STAGE, 0xF417), 0xF4DF), 0)]
+    _free = [[FIXED_CODE.start, FIXED_CODE.stop], [0x6100, 0x615B], [0x6200, 0x6518], [0x6A00, 0x6BE1], [0x6CA0, 0x6D51],
+             [0x7300, 0x75C6]]
+    for _unit, _bank, _places in sorted(STAGE_TABLES[STAGE], key=lambda overlay: -len(overlay[2])):
+        for _room in _free:
+            _by = (_room[0] - _places.start + 0xFF) & ~0xFF     # (the low bytes stay as they are)
+            if _places.stop + _by <= _room[1]:
+                OVERLAYS.append((_unit, _bank, _places, _by))
+                _room[0] = _places.stop + _by
+                break
+        else:
+            raise SystemExit(f"no room for bank {_bank}'s tables at {_places.start:X}")
+
+
+def file_of(unit, kind):
+    """The unit's list (txt) or what is written by hand (s): a stage's own, UNIT_2, where it has one"""
+    own = Path(__file__).resolve().parent / f"{unit}_{STAGE}.{kind}"
+    return own if STAGE > 1 and own.exists() else Path(__file__).resolve().parent / f"{unit}.{kind}"
 
 
 def in_window(place, value):
@@ -2210,21 +2539,37 @@ def pointer_words(image):
     # the scripts' variables at 1800: story_actor_wait_for_object's, story_actor_face_object's, story_actor_set_variable's and
     # story_actor_random_player_faces's operand
     for place in range(0x3F150, 0x3FE5B):
-        if image[place + 1] == 0x18 and (image[place] in (0x10, 0x14, 0x18) or image[place - 1] == 0x12):
+        value = image[place - 3] == 0x18 and image[place - 2] >> 3 == 9       # (18 is what a variable gets, before the next 18)
+        if image[place + 1] == 0x18 and not value and (image[place] in (0x10, 0x14, 0x18) or image[place - 1] == 0x12):
             # (stage 1's end faces a player by the object 184B points to; that is no object's address but two bytes of
             # others, and the arcade reads a colour there, less than his place: 1852's object is at 0)
             found[place + 1] = VARIABLES + (0x52 if image[place + 2] == 0x4B else image[place + 2])
     return found
 
 
+# the last two of the 16 entries of what touches a player (039E8D; player_take_touches allows them: "CMPB #$10"), which the
+# analysis leaves out: 0E is Krustyland's trampoline
+MISSED_ENTRIES = {0x39EA9: 0x39589, 0x39EAB: 0x397A0, 0x3DF7E: 0x3D74E}
+
 # the pointers symbols.txt has no type for: (place, words)
 POINTER_TABLES = (
     (0x2B64E, 1), (0x2B7C8, 1), (0x2FC57, 1), (0x2FC85, 1),
-    (0x3655D, 4),           # the doors' lists of goons
+    (0x3655D, 4), (0x3650A, 4),     # the doors' lists of goons
     (0x3F078, 108),         # the actors' scripts
     (0x2FFB1, 1), (0x2FFB5, 1), (0x2FFB9, 1),
     (0x2DFA1, 2), (0x2FB2A, 4),
-)
+    (0x2BDC4, 1), (0x2BDC8, 1), (0x2BDCC, 1),       # Krustyland's doors' lists of who comes out
+    (0x2BDCE, 1), (0x2BDD5, 1), (0x2BDDE, 1),
+    (0x2FA70, 3), (0x2FA78, 1), (0x2FA7E, 1), (0x2FA84, 1),
+    (0x2FB7C, 3), (0x2FB84, 1), (0x2FB8A, 1), (0x2FB90, 1), (0x2FB94, 3),   # what is carried
+    (0x3D8BB, 10),
+    (0x2DE3F, 1), (0x2DE43, 1), (0x2DE47, 1), (0x2DE4B, 1), (0x2DE4F, 1), (0x2DE53, 1),     # what is shaken: when it drops food
+) + (tuple(
+    # the paths of the boss's chain: each ends with where it goes on, and where to after that
+    (0x34000 + end - 0x6000, 2) for end in (0x7A55, 0x7A7C, 0x7B03, 0x7C0A, 0x7C61, 0x7C98, 0x7CDF, 0x7D26, 0x7D6D, 0x7DD4, 0x7E7B, 0x7E92, 0x7EA9,
+                                            0x7F30, 0x7F57, 0x7F9E)) + ((0x359E4, 1), (0x359E8, 1), (0x359EC, 1)) if STAGE == 6 else ()) + (
+    # Channel 6: the lift's lists of goons, the robots' sparks by the frame
+    ((0x36498, 4), (0x33C16, 16), (0x33C3C, 10), (0x33C76, 10)) if STAGE == 7 else ())
 
 
 def pieces_of(fixed):
@@ -2261,8 +2606,7 @@ def program_of(image, analysis, names):
     """All the units' routines, analysed together: they hand each other the registers alike"""
     global PROGRAM
     if PROGRAM is None:
-        here = Path(__file__).resolve().parent
-        units = [set((here / f"{unit}.txt").read_text().split()) for unit in UNITS]
+        units = [set(wanted_of(unit, names)) for unit in UNITS]
         PROGRAM = Program(image, analysis, names, sorted(set().union(*units)), units)
     return PROGRAM
 
@@ -2271,21 +2615,23 @@ def write_file(image, analysis, names, unit, out, near, called=()):
     """The assembly of a unit's routines (UNIT.txt); what could not be translated. called: {place: label} of what the
     other units call here"""
     global LAST
-    here = Path(__file__).resolve().parent
-    wanted = (here / f"{unit}.txt").read_text().split()
+    wanted, hand = wanted_of(unit, names), file_of(unit, "s")
     program = program_of(image, analysis, names)
     writer = LAST = Writer(program, near, set(wanted))
-    writer.by_hand = set(re.findall(r"^(\w+):", BY_HAND.read_text() + (here / f"{unit}.s").read_text(), re.M))
+    writer.by_hand = set(re.findall(r"^(\w+):", BY_HAND.read_text() + (hand.read_text() if hand.exists() else ""), re.M))
     problems = writer.write()
     # how a hand-written routine's callers take the accumulator: B low, or A alone
     lows = [f"{name}_low_b = {int(program.returns_low[back] == 'B')}" for place, name in names.items()
             if name in writer.by_hand and place in program.entries
             for back in [place for place in program.leads[place] if place not in program.dropping][:1]]
+    # (what is written by hand names a bank's table, wherever that is now, TABLE_BANK_PLACE)
+    lows += [f"TABLE_{bank}_{place} = ${in_window(int(bank) << 13, int(place, 16)):04X}" for bank, place in
+             sorted(set(re.findall(r"TABLE_(\d+)_([0-9A-F]{4})", hand.read_text() if hand.exists() else "")))]
     text = [HEADER + UNITS[unit]] + lows + [f'.segment "{unit.upper()}"'] + improve(writer.out) \
-        + ['.include "by_hand.s"', f'.include "{unit}.s"']
+        + ['.include "by_hand.s"'] + ([f'.include "{hand.name}"'] if hand.exists() else [])
     # the tables of code: which places hold an address, and what is there
     pieces = [(segment, start, size) for segment, owner, start, size in pieces_of(True) + pieces_of(False) if owner == unit]
-    entries = {place: target for place, target in analysis.data_words.items()
+    entries = {place: target for place, target in {**analysis.data_words, **MISSED_ENTRIES}.items()
                if any(start <= place < start + size for _, start, size in pieces)}
     pointers = pointer_words(image)
     text.append("through_jump:\n    jmp (ARCADE_PAGE + $%02X)" % JUMP)

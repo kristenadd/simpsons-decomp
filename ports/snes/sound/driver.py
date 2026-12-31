@@ -12,7 +12,9 @@ effects' (since the ring was started).
 Kinds: 1 a command (byte 1), its two others in bytes 2 and 3; the others are 48 bytes in 16 packets, the first with the kind and the rest
 each with a number one more than the last's: 0 for the memory, from the place of command 0 on, 2-4 for the effects' rings and the music's.
 Commands: 0 the place; 1 the music's ring again: its kind (1 notes, 2 samples, 0 none); 2, 3 the effects' rings again;
-4 the pitch of the next command 5; 5 a ring's samples start to sound: the ring, the volume; 6 the music fades out.
+4 the pitch of the next command 5; 5 a ring's samples start to sound: the ring, the volume; 6 the music fades out;
+7 back to the processor's own loader, which takes another program (another stage's); 8 the sound that goes on and on (a waterfall, the
+first instrument), its volumes left and right: the voice 5 is its own until both are 0.
 The music's notes: a byte of the time since the last (4 ms), then a byte: 00 nothing (20 the same, with a byte more), 80 and a voice: a note (the instrument, the pitch,
 the volumes left and right), 40 and a voice: its end (how fast it dies away, as the DSP's GAIN has it).
 The voices 6 and 7 are the effects' while they sound.
@@ -240,7 +242,7 @@ to_first:
     jmp !main
 
 commands:
-    .word set_place, music_again, effect0_again, effect1_again, set_pitch, sound_on, fade_out
+    .word set_place, music_again, effect0_again, effect1_again, set_pitch, sound_on, fade_out, leave, hold
 set_place:
     movw place,ya
 echo:
@@ -252,6 +254,50 @@ set_pitch:
 fade_out:
     mov fading,#1
     bra echo
+; the voice 5 plays the first instrument for ever, at the volumes A and Y
+hold:
+    mov side,y
+    mov y,a
+    or a,side
+    bne held
+    mov $F2,#$5C        ; still again: the notes have it back
+    mov $F3,#$20
+    and taken,#$DF
+    call !settle
+    mov $F2,#$5C
+    mov $F3,#0
+    jmp !echo
+held:
+    mov $F2,#$50
+    mov $F3,y
+    inc $F2
+    mov $F3,side
+    mov a,taken
+    and a,#$20
+    bne hold_done
+    or taken,#$20
+    inc $F2
+    mov $F3,#@HELD_LOW
+    inc $F2
+    mov $F3,#@HELD_HIGH
+    inc $F2
+    mov $F3,#@STREAMS
+    inc $F2
+    mov $F3,#$8F
+    inc $F2
+    mov $F3,#$E0
+    mov $F2,#$4C
+    mov $F3,#$20
+hold_done:
+    jmp !echo
+; to the processor's own loader, for another program and its instruments: nothing sounds
+leave:
+    mov $F2,#$5C
+    mov $F3,#$FF
+    mov $F2,#$6C
+    mov $F3,#$60
+    mov $F1,#$B0
+    jmp !$FFC0
 
 ; the music's ring again, for A
 music_again:
@@ -280,7 +326,7 @@ music_again:
     call !settle
     mov $F2,#$5C
     mov $F3,#0
-    bra echo
+    jmp !echo
 effect0_again:
     mov x,#0
     mov $F6,#0
@@ -705,10 +751,13 @@ dsp:                    ; the DSP as it starts
 
 
 class Image:
-    """The audio RAM"""
-    def __init__(self):
+    """The audio RAM. held: the pitch of the sound that goes on (command 8), which is the first sample added then"""
+    def __init__(self, held=0):
         names = {"directory": TABLES, "envelopes": TABLES + 0x100, "d_0": 0}
-        self.program, self.names = spc700.assemble(SOURCE.replace("@EFFECT", str(EFFECT_TICKS)).replace("@MUSIC", str(MUSIC_TICKS)), START, names)
+        source = SOURCE
+        for name, value in (("EFFECT", EFFECT_TICKS), ("MUSIC", MUSIC_TICKS), ("HELD_LOW", held & 255), ("HELD_HIGH", held >> 8), ("STREAMS", STREAMS)):
+            source = source.replace(f"@{name}", str(value))
+        self.program, self.names = spc700.assemble(source, START, names)
         self.program_bytes = RINGS - START
         assert START + len(self.program) <= TABLES, f"the driver: {len(self.program)} bytes"
         self.directory, self.envelopes, self.samples = bytearray(256), bytearray(256), bytearray()
@@ -725,9 +774,14 @@ class Image:
         self.samples += data
         return number
 
+    def even(self):
+        """What comes next begins with a packet; how far it is from SAMPLES"""
+        self.samples += bytes(-len(self.samples) % 48)
+        return len(self.samples)
+
     def bytes(self):
         """The driver and its tables (program_bytes, for START), then the instruments (for SAMPLES)"""
         if SAMPLES + len(self.samples) > END:
-            print(f"the instruments: {SAMPLES + len(self.samples) - END} bytes too many")
+            raise SystemExit(f"the instruments: {SAMPLES + len(self.samples) - END} bytes too many for the audio RAM")
         self.samples += bytes(-len(self.samples) % 48)
         return self.program.ljust(TABLES - START, b"\0") + self.directory + self.envelopes + self.samples

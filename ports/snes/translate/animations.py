@@ -5,6 +5,8 @@ Description: the animations of the scene's characters: their lists and steps, wh
 A step is 4 bytes: 10 marks a hit, the low digit is how many sprites less one; its time; where its sprites are. One with
 80 is the end: where to go on, by the step's number (81) or an animation's (80).
 """
+import os
+
 SPRITE = 6
 START = 0x0100      # where the steps are to the lists: not 0, which is none
 # name: (an object's character (+4), the palettes its own sprites have (a goon that holds a player has the player's too),
@@ -17,6 +19,7 @@ SETS = {
     "fireman": (0x90, {7, 11}, None),
     "spark": (0x0E, None, None),
     "sign": (0xB1, None, None),
+    "hurry_up": (0xAE, None, None),
     "marge": (0x00, None, None),
     "lisa": (0x03, None, None),
     # the opening's crowd and the closing scene
@@ -40,6 +43,39 @@ SETS = {
     "wrestler": (0x94, None, None),
 }
 
+# stage 2's, Krustyland (SNES_STAGE=2): who is there besides the players and what both stages have. The boss (9D) is drawn
+# in a layer (convert.py)
+if int(os.environ.get("SNES_STAGE", "1")) == 2:
+    SETS = {name: SETS[name] for name in ("homer", "bart", "goon", "fat_goon", "fireman", "spark", "sign", "hurry_up", "marge", "lisa", "title",
+                                          "scenery", "things_04", "things_05", "things_09", "bluebird", "things_a5", "mobster",
+                                          "mobster_2")}
+    SETS.update({f"park_{character:02x}": (character, None, None) for character in (
+        0x06, 0x07, 0x08,       # (what a carrier puts down: carried_item_kinds)
+        0x0A, 0x0B, 0x0C, 0x0D, 0x10, 0x11, 0x82, 0x84, 0x85, 0x86, 0x88, 0x95, 0x96, 0x98, 0x9C, 0x9D, 0xA2, 0xA7, 0xAB, 0xAC, 0xAD, 0xB2,
+        0xC5, 0xCC, 0xCD, 0xCE, 0xD6, 0xD7)})
+    SETS["title"] = (0xC2, None, {0x01})
+    # those of the opening and the closing scenes, which play the same every time: what they show there
+    for character, wanted in (*((face, {0x06, 0x17}) for face in range(0x0A, 0x0E)), (0x10, {*range(0x0D, 0x11), *range(0x18, 0x1C)}), (0x9C, {0x01, 0x02, 0x04, 0x06, 0x0A, 0x0E, 0x1F}),
+                              (0xCC, {0x10}), (0xCD, {0x07}), (0xCE, {0x0F, 0x10, 0x11})):
+        SETS[f"park_{character:02x}"] = (character, None, wanted)
+
+# the later stages': every character's animations are named alike in all of them ("c80", the goon's), and packed, for a stage
+# has more of them than fit with what the arcade has between. Who is there besides everywhere's
+STAGE = int(os.environ.get("SNES_STAGE", "1"))
+EVERYWHERE = (0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0E, 0x0F, 0x10, 0x80, 0x81, 0x90, 0xA0, 0xAE, 0xB0, 0xB1, 0xC2)
+LATER = {
+    3: (0x13, 0x82, 0x83, 0x84, 0x87, 0x91, 0x93, 0x97, 0x9A, 0x9B, 0x9C, 0xB6, 0xC3, 0xC4, 0xC6, 0xCF),
+    5: (0x11, 0x82, 0x85, 0x89, 0x8B, 0x8D, 0x9C, 0x9F, 0xA2, 0xA4, 0xA6, 0xA9, 0xAF, 0xB6),
+    6: (0x0A, 0x0B, 0x0C, 0x0D, 0x12, 0xB7, 0xB8, 0xB9, 0xBA, 0xBB, 0xBC, 0xBD, 0xBE, 0xBF, 0xC0, 0xC1, 0xC7, 0xD0, 0xD1, 0xD7),
+    7: (0x12, 0x13, 0x82, 0x83, 0x84, 0x85, 0x8F, 0x9C, 0xA1, 0xA3, 0xA4, 0xAA, 0xB3, 0xCC),
+    8: (0x11, 0x13, 0x14, 0x9C, 0xA4, 0xAA, 0xCC, 0xCD, 0xCE, 0xD2, 0xD3, 0xD4),
+    4: (0x83, 0x84, 0x85, 0x87, 0x8A, 0x8C, 0x8E, 0x92, 0x9E, 0xAA, 0xB6, 0xCB, 0xD6),
+}
+# the palettes of a goon's own sprites (one that holds a player has the player's too)
+OWN = {0x80: {4}, 0x81: {4, 5}, 0x90: {7, 11}, 0x97: {9}}
+if STAGE > 2:
+    SETS = {f"c{character:02x}": (character, OWN.get(character), range(0x80)) for character in sorted({*EVERYWHERE, *LATER[STAGE]})}
+
 # the select screen's faces, by character, and the players' hands: the console shows them itself (select.s)
 SELECT = {
     "face_marge": (0x0A, None, {0x0A, 0x0B, *range(0x11, 0x17)}),
@@ -55,6 +91,17 @@ STORY = {
     "smithers_story": (0x9C, None, {0x00, 0x0A, 0x0D}),
     "story_door": (0x0E, None, {0x28}),
 }
+
+if STAGE > 1:
+    SELECT, STORY = {}, {}
+
+
+# all of a character's, without what the arcade has between their steps (its sprites' lists): the cartridge's RAM has 64 KB for them
+SETS = {name: (character, own, range(0x80) if wanted is None else wanted) for name, (character, own, wanted) in SETS.items()}
+
+
+# the characters that have animations before their list: packed (range(0x80)), for their part is not in one piece
+BEFORE = {0x0A, 0x0B, 0x0C, 0x0D, 0x82, 0x85, *((0xB6, 0xB7) if STAGE > 2 else ()), *((0xBF,) if STAGE == 6 else ())}
 
 
 def read(image, name, character=None, own=None, wanted=None):
@@ -74,7 +121,9 @@ def read(image, name, character=None, own=None, wanted=None):
         step = word(table + 2 * number)
         if name in SELECT and 0x6000 < step < table:
             pass                            # (another face's)
-        elif not table < step < 0x8000:     # (the list is over: what follows is a step no animation starts at)
+        elif character in BEFORE and 0x6000 < step < table:
+            pass                            # (one of its animations is before its list)
+        elif not table < step < 0x8000 or not 0x6000 < word(step + 2) < 0x8000:     # (the list is over: what follows is a step no animation starts at)
             break
         else:
             first = min(first, step)
@@ -95,7 +144,7 @@ def read(image, name, character=None, own=None, wanted=None):
 def windows(image, place_of, bank_of):
     """The assembly of the lists and steps; place_of(name, place) is what a step holds for a frame, bank_of(name) the
     bank it is in. By an object's character: how far its set's places are from the arcade's, its list of animations
-    (0: a set that is not here), and the bank"""
+    (0: a set that is not here), and the bank. And how many bytes it is"""
     lines, tables = [], {"SET": [0] * 256, "LIST": [0] * 256, "BANK": [0] * 256}
     at = START
     for name, (character, _, _) in SETS.items():
@@ -137,4 +186,4 @@ def windows(image, place_of, bank_of):
     for name, values in tables.items():
         head.append(f"ANIMATION_{name}:")
         head += ["    .word " + ", ".join(f"${value:04X}" for value in values[row:row + 8]) for row in range(0, 256, 8)]
-    return "\n".join(head + ["ANIMATION_WINDOW:"] + lines) + "\n"
+    return "\n".join(head + ["ANIMATION_WINDOW:"] + lines) + "\n", 3 * 512 + at - START

@@ -1,24 +1,29 @@
 # The Super Nintendo port
 
-The attract mode, the select screen with all four characters, and stage 1, whole, for two players: the title card, the opening, the street with its goons and scenery, the boss, the closing
-scene, continue and game over, with music and effects. The other stages and the bonus rounds are not here: after the closing
-scene the attract mode begins again. The players, the enemies, the scenery, the boss and the scenes are the arcade's own code,
-translated to the 65816; it runs on an SA-1, the coprocessor in the cartridge, while the console draws. It is made from the
-2 players World version (`simpsons2p`). It has run in an emulator (mednafen's snes_faust) and in `play.c`, not on a console.
+The whole game for two players but for its two bonus rounds: the attract mode, the select screen with all four characters, the
+jewelry store, the eight stages with their goons, scenery, bosses and closing scenes, the end with the staff's names, continue
+and game over, with music and effects. The players, the enemies, the scenery, the bosses and the scenes are the arcade's own
+code, translated to the 65816; it runs on an SA-1, the coprocessor in the cartridge, while the console draws. It is made from
+the 2 players World version (`simpsons2p`). It has run in emulators (mednafen's snes_faust and snes) and in `play.c`, never on
+a console.
 
     python tools/extract_assets.py --set simpsons2p --version-of assets
     python ports/snes/build.py              # build/snes/simpsons.sfc
-    python ports/snes/build.py --demo       # straight to the stage, Bart and Homer, with its pads scripted (demo.inc)
+    python ports/snes/build.py --stage=5    # the same cartridge, but it goes straight to stage 5 (simpsons_stage5.sfc)
     python ports/snes/build.py --picked=03  # straight to the stage: 1P Marge, 2P Lisa (0 Marge, 1 Homer, 2 Bart, 3 Lisa, 4 nobody)
-    python ports/snes/build.py --pads=FILE  # from the select screen on, with FILE's pads (as demo.inc's)
-    python ports/snes/build.py --quick      # main.s and fight.s alone are new; the rest as the last build left it
-    python ports/snes/build.py --quick --sound  # and the sound converted again
+    python ports/snes/build.py --lives=9    # with --picked or --stage: the lives each has
+    python ports/snes/build.py --demo       # straight to stage 1, Bart and Homer, with its pads scripted (demo.inc)
+    python ports/snes/build.py --pads=FILE  # with FILE's pads (as demo.inc's), from the select screen on or, with --picked, the stage
+    python ports/snes/build.py --quick      # the console's program alone is new; the rest as the last build left it
+    python ports/snes/build.py --quick --sound  # and all sounds converted again
+    python ports/snes/build.py --make=N     # stage N's translated code and data alone, for a --quick build after it
     python ports/snes/build.py --tune       # the music alone, no effects
     python ports/snes/build.py --meter      # the screen goes dark on the line where a frame's work ends
-    python ports/snes/build.py --fewer-npcs # without the stage's passers-by: fewer sprites go missing (simpsons_fewer_npcs.sfc)
+    python ports/snes/build.py --fewer-npcs # without stage 1's passers-by: fewer sprites go missing
     python ports/snes/build.py --hold-goons # an experiment: with 2 goons on the screen (=N: N) the others wait beside it
 
-It needs cc65 (`ca65`, `ld65`), the ROM sets in `rom/` and the project built (`build/bin/kref`). The cartridge holds game data, so it stays in `build/`.
+The options go together. It needs cc65 (`ca65`, `ld65`), a C and a C++ compiler, the ROM sets in `rom/` and the project built
+(`build/bin/kref`). The cartridge holds game data, so it stays in `build/`.
 
 ## What runs
 
@@ -28,55 +33,101 @@ It needs cc65 (`ca65`, `ld65`), the ROM sets in `rom/` and the project built (`b
   The other can come in with start until the first has gone on. After 10 seconds the character shown is taken.
 - How it began: Smithers comes out of the jewelry store, the diamond flies into Maggie's mouth, he carries her off. Any
   button goes on to the title card.
-- The stage's phases in the arcade's order: title card, opening, play, stage over, exit, closing scene.
+- Each stage's phases in the arcade's order: title card, opening, play, stage over, exit, closing scene. Then the next stage;
+  after the eighth the end's pictures, the staff's names (start leaves them) and the attract mode.
 - Pad 1 is 1P and pad 2 is 2P, whoever they took. Y or X attacks, B or A jumps, Start joins or continues; before that, left
   and right change the character of a seat with nobody in it.
-- Stage 1's goons where the stage's own list puts them, with the camera held until enough are beaten; the doors, street
-  lamps, police car, fire station's shutter, bystanders, food and weapons; the wrestler, with his stage lights and clouds.
+- The goons where a stage's own list puts them, with the camera held until enough are beaten; what they and the players can
+  use, open, throw and eat; the bosses with their forms.
 - The status bars: faces, vitality, lives, points and credits, "PUSH START" and the continue's countdown.
 - GAME OVER in the arcade's letters, over the game that plays itself (which has effects and no music, as the arcade's) and
   when the players are out, with the street going dark. It is in the bars' layer; an HDMA gives its two colours, line by
   line, the arcade's glow.
 - The game's own maps, tiles, palettes, floor map, animations with their times, damage and vitality.
-- The stage's and the boss's songs, the short tunes and the effects (below).
 
 `fight.s` runs the arcade's routines in its order each frame, on the SA-1, with the arcade's RAM in the cartridge's. `main.s`
-draws what they leave: the camera, the layers, the sprites, the bars. `sound.s` hands the sound over.
+draws what they leave: the camera, the layers, the sprites, the bars. `sprites.s` gives out the palettes, `sound.s` hands the
+sound over. From stage 3 on a stage is data (`stages.py`) for one program (`scenes.s`); what one alone has is in a file:
+
+| stage | what it has of its own here |
+|---|---|
+| 1 | the parked police car and the garage's shutter in the layers, so that they hide who is behind them |
+| 2 Krustyland (`park.s`, `krustyland.py`) | the boss, 200 pixels wide, is the front layer: his poses are maps, an HDMA squashes him; the night falls in steps of the palettes |
+| 3 cemetery | the lift; the lightning; two scenes |
+| 4 Moe's tavern | shelves and counter painted in the layers, sprites when they move |
+| 5 butte (`gorge.s`) | the waterfall's colours and its held sound; the gorge and the river bank, pictures in both layers, with the arcade's dream wave |
+| 6 dreamland (`gorge.s`) | a sky each of whose lines has its own place; the street's rise and fall; all grows white |
+| 7 channel 6 | doors as wide as the screen, painted in the front layer while they stand; the curtain; that layer rising with the helicopter |
+| 8 power plant (`power.s`) | the yard; the hole the robot breaks in the wall; the end's four pictures and the staff's names |
 
 The attract mode's drawn screens are not run but played: `reel/` takes the project's own game apart picture by picture
 (`layers.c`) and writes the copies each vertical blank makes (`reel.cpp`); `reel.s` makes them. `select.s` is the select
-screen, written by hand. `picks.py` has the arcade begin the stage with each of the 20 pairs, for `fight.s` to begin with.
+screen, written by hand. `picks.py` has the arcade begin a stage with each of the 20 pairs, for `fight.s` to begin with.
 
 Not as the arcade:
 
+- The two bonus rounds, after stage 1 and before stage 7, are not there: the next stage follows.
+- The picture is 256 pixels wide, not 320. The camera follows the player ahead and never leaves the one behind.
+- Over 17 cells on a line the console leaves some out: with a crowd close together, slivers of them go missing.
+  `--fewer-npcs` leaves out stage 1's bystanders at the fence and does not draw the woman in the restaurant (she stays, for she
+  works its door; so does the kid in sunglasses, who opens the video arcade's). Six bot playthroughs up to the boss, with
+  the same hits with and without them: 22.1 % of the frames were past the limit, 15.6 % without, and 53 % fewer lines of
+  cells were lost. `--hold-goons` alone showed no gain over three playthroughs. Both are off by default.
+- A large new pose is there a frame or more late (at most 8 blocks of cells come in a vertical blank); an effect can
+  stutter for a moment in a crowd.
+- Shadows are solid black, not see-through. A player's portrait does not flash at a hit.
+- What the arcade draws larger or smaller is there in up to 15 sizes (`ZOOMS`), for the frames its recordings zoom; four
+  of stage 3's are not zoomed (CF:00, CF:02, A0:02, 09:02), and one's squashing in stage 6 (D1:03) is not there.
+- Krustyland's boss is not widened as he is squashed, does not flash when hit and does not redden as he weakens. Who falls
+  beside the cliff is there in 12 sizes. One flash, of the cups' riders, has no palette, nor has 88's.
+- A few palettes of the layers that blink do not: the forest's 64, the cemetery's 66 and 81, the tavern's 82.
 - `story.s` is the scene before the title card: its first shot is the street's layers with sprites, frame by frame what the
   arcade's objects do (convert.py's `story`), the rest a reel. The lamp post is in the bars' layer, and where a line would
   have more sprites than the console shows, those wholly behind others are left out (`within_limits`): 51 pixels of the
-  shot are lost to it. A large new pose can be there a few frames late, and the shadows are black, not see-through.
+  shot are lost to it.
 - The select screen's panels are 64 pixels wide, not 72, and the time left is in the player's bar (PICK).
 - The ranking is the arcade's own, always: a game's score does not get into it. PRESS START does not show the credits.
-- The picture is 256 pixels wide, not 320. The camera follows the player ahead and never leaves the one behind.
-- Shadows are solid, and a player's portrait does not flash at a hit.
-- Over 17 cells on a line the console leaves some out: with five goons close together, slivers of them go missing.
-  `--fewer-npcs` leaves out the bystanders at the fence and does not draw the woman in the restaurant (she stays, for she
-  works its door; so does the kid in sunglasses, who opens the video arcade's). Six bot playthroughs up to the boss, with
-  the same hits with and without them: 22.1 % of the frames were past the limit, 15.6 % without, and 53 % fewer lines of
-  cells were lost. `--hold-goons` alone showed no gain over three playthroughs (17.9 % against 19.4 %, as many lines
-  lost); with both flags, 11.5 % of the frames and 22 % fewer lines than `--fewer-npcs` alone, which may be chance, for the
-  fights go differently. Both are off by default.
-- The parked police car and the garage's shutter are in the layers, not sprites. Sprites of who stands behind the car go
-  behind its layer, and the shutter is in the front layer, so that it hides the firefighters until it has risen.
-- In a frame where the goon holds a player, the goon alone is taken from the goon's sprites; the player is drawn apart.
 - The striker and the shovel goon (types 12 and 13) come at the higher levels only (from 4; two players start at 2) and
   are not translated.
 - The credits are fixed at the start of a game: there is no coin slot.
-- Now and then a picture is shown twice (Speed, below).
+- The top two lines are black for a frame when CONTINUE or PUSH START changes. Now and then a picture is shown twice (Speed, below).
+
+## The cartridge
+
+8 MB, the most an SA-1 can take, and 74 KB of them are free. The SA-1 shows 7 of its 8 blocks of a megabyte at once (`pool.py`):
+
+| block | where a program sees it | what is in it |
+|---|---|---|
+| 0 | C0-CF, stage 1 | stage 1's own |
+| 1 to 3 | 20-3F, 80-BF, in halves of banks | what all stages share |
+| 4 to 6 | D0-FF | the same |
+| 7 | C0-CF, or the stage's own place | what stages 5 to 8 share |
+
+Stage N's program is the first 32 KB of block N less one, which is the console's bank 0 while the stage runs: the next stage
+begins with a write to the SA-1's bank registers and a jump. What makes eight stages fit:
+
+- *Each sprite cell once* (`cells.py`, `pool.py`), whatever frames, characters and stages it is in. A frame is a list of
+  their numbers, in runs.
+- *Each cell packed by itself*: 64 words in 16 groups of 4, a byte for a group's pattern, then the bytes it needs. The
+  unpacker is unrolled, a routine a pattern. A frame's pens are in the order that packs best, one order for each of the
+  arcade's palettes (`PENS`); a frame shown in another palette gets that one's colours in its own's order (a `PAIR`, `sprites.s`).
+- *All else packed in groups* (`pack.cpp`, `unpack.s`), a group for a scene, a picture or a sound set, unpacked by the SA-1 to
+  the cartridge's RAM behind the title card. The sound images are packed over the one before them.
+- *The attract mode's screens* packed the same way, 795 KB instead of 2,415.
+
+By stage the groups take 113, 69, 169, 103, 124, 101, 118 and 185 KB; the sounds of all take 2,530 KB.
+
+A new frame's cells are unpacked to the cartridge's RAM by the SA-1 while the console draws, and the vertical blank copies
+them from there, 256 bytes a time, 8 blocks of 4 cells at most. A frame of more blocks comes in two parts: the object shows its
+old frame until the first is there, and the rest takes the old one's place in the blank that shows the new (`first_half`,
+`other_half`). Without the room for both it is shown without its rest for a frame: before that was so, 1,500 to 2,100 frames of
+a game of stage 8 had the boss cut off, now 55 to 127.
 
 ## The sound
 
 The SPC700 has 64 KB and 8 voices, the arcade an FM chip and 1.25 MB of samples. `sound/` turns one into the other:
 
-- The two songs are kept as notes on up to 8 voices, with instruments that stay in audio RAM: the FM patches recorded from the
+- The songs are kept as notes on up to 8 voices, with instruments that stay in audio RAM: the FM patches recorded from the
   project's own YM2151 (an attack and a loop), and the K053260's samples trimmed. `capture.c` logs what the arcade's sound
   program writes to its chips, `convert_sound.py` makes the notes and instruments of it.
 - The short tunes (boss beaten, stage over, closing scene, continue, game over) and all effects are recordings of that
@@ -86,7 +137,14 @@ The SPC700 has 64 KB and 8 voices, the arcade an FM chip and 1.25 MB of samples.
 - 978 notes of the stage's song and 511 of the boss's go to one side of the FM chip only, which the reference emulation leaves
   out: they are played here, at their side.
 
-Against the arcade's recording the songs keep within some 2 dB up to 4 kHz; above 5.8 kHz they are 9 to 12 dB weaker.
+- A scene has its set of sounds, loaded with it (`sound_scenes`); instruments that only a later song of the scene needs take the
+  others' room when it begins (stage 7's boss). The notes are packed (`sound/notes.c`) and unpacked as they are played. One song, 8000, is a
+  recording.
+- The waterfall of stage 5, a sound the arcade holds and moves nearer and further, is a loop with that sound's levels.
+- The next notes are unpacked in the time a frame leaves (`notes_ahead`), for a piece of 48 bytes takes a sixth of a frame.
+- Songs that need more than 8 voices leave notes out: stage 2's street 1,171 of 6,223, the end's 239 of 3,653.
+
+Against the arcade's recording stage 1's songs keep within some 2 dB up to 4 kHz; above 5.8 kHz they are 9 to 12 dB weaker.
 
 ## What the console allows
 
@@ -96,16 +154,13 @@ The arcade shows 320 x 224 pixels, the console 256 x 224: the port shows 256 of 
 |---|---|---|---|
 | layers | 2 and a fixed one, 4 bits | 2 of 4 bits and 1 of 2 (mode 1) | the same two; the third kept for the status bars |
 | layer palettes | 4 a layer | 8 for both | they fit exactly |
-| sprite palettes | up to 7 seen at once in stages 1, 2, 4, 6, 8 | 8 | they fit |
+| sprite palettes | up to 7 seen at once in stages 1, 2, 4, 6, 8 | 8 | given out as they are needed |
 | sprites a line | no such limit reached | 34 tiles of 8 pixels, some 17 cells of 16 | past it at the worst places |
 | sprites at once | | 128 | past it at the worst places |
-| sprite zoom | yes | no | frames scaled beforehand, not done |
+| sprite zoom | yes | no | frames scaled beforehand |
 
-Stage 1's street has 601 tiles in one layer and 798 in the other. 512 kept a layer are enough, with at most 17 new ones a column.
-Stage 5's layer B has 2,733 and has not been tried. This scene uses little of the processor: with two players the work of a
-frame was over by line 25 of the picture (`--meter`); with the goon, by line 50 in the middle case; with one
-goon to fight, by line 97; with the stage's goons, by line 111 in the middle case, 159 in 95 % and 210 at most, of 224
-(4,427 frames, in mednafen).
+Stage 1's street has 601 tiles in one layer and 798 in the other. 512 kept a layer are enough, with at most 17 new ones a column;
+stage 5's front layer, with 2,733, has 640 of the 1,024.
 
 A 16 x 16 cell of the arcade's sprites on the 256 pixels shown, over frames of the scenarios (median / 90 % / most):
 
@@ -119,11 +174,8 @@ A 16 x 16 cell of the arcade's sprites on the 256 pixels shown, over frames of t
 | stage8 | 76 / 93 / 118 | 18 / 27 / 32 |
 
 So the arcade's sprite lists cannot be shown as they are. The converter draws a frame's sprites together and cuts them
-again (30 of Homer's and Bart's frames took 250 cells instead of 319). Homer has 251 frames, 20 cells at most, Bart 282
-and 16, the goon 230 and 19, the fat one 175 and 31, the fireman 59 and 27; with them the cartridge is 2 MB. Eighteen objects
-share 32 blocks of 4 cells of the video RAM; at most 8 blocks are copied in a vertical blank, and an object whose frame does
-not fit in it keeps the one it has until the next. The fullest scenes will still need fewer enemies at
-once, or flicker.
+again (30 of Homer's and Bart's frames took 250 cells instead of 319). 33 objects share 29 blocks of 4 cells of the video RAM;
+an object whose new frame does not fit in what a vertical blank copies keeps the one it has until the next.
 
 ## What the arcade's program would cost here
 
@@ -173,43 +225,39 @@ gives 0.98 and 1.30: too slow alone. Stage 6's end is the worst (its game part 0
 
 ## The translator
 
-`translate/` turns the 053248's code into 65816 code, a routine at a time from two lists, each with its bank:
-`players.txt`, the players, their second sprites and the collisions (197 routines, 3,466 instructions, all that they can
-reach), and `enemies.txt`, stage 1's goons, the stage's list and the moves enemies share (448 routines, 4,906
-instructions). From the enemies' 599
-places lead to code that is not translated, and the program stops there with a red screen, the arcade's place in `TRAPPED`.
+`translate/` turns the 053248's code into 65816 code, a routine at a time, from lists each with its bank: `players.txt` (the
+players, their second sprites and the collisions), `enemies_N.txt`, `scenery_N.txt`, `stage_N.txt` and `own_N.txt`, what stage N has of
+goons, scenery, scenes and what it alone has (without a number, stage 1's). Where the code leads to some that is not
+translated the program stops with a red screen, the arcade's place in `TRAPPED`.
 
 - `translate.py`: the arcade's RAM keeps its layout and its high byte first; which registers and flags are read later is
   followed through the whole list, so that only what is used is kept. A form it does not know is reported, not guessed.
-- `by_hand.s`, `enemies.s`, `players.s`: what is written by hand: `floor_cell_at`, the hottest; `animate_enemy`, whose
+- `by_hand.s`, `enemies.s`, `players.s`, `own_N.s`, `stage_N.s`: what is written by hand: `floor_cell_at`, the hottest; `animate_enemy`, whose
   steps give this console's frames; the loop over the enemies.
 - `capture.py`, `make.py`, `check.c`: the check. The original's RAM and registers before and after a call are captured,
   the translated routine runs on the first in a small 65816 emulator, and the results are compared.
 
-      python ports/snes/translate/capture.py      # some 90 seconds, 1.8 GB in build/
-      python ports/snes/translate/make.py         # translates and checks, some 15 seconds
+      python ports/snes/translate/capture.py      # some minutes, gigabytes in build/
+      python ports/snes/translate/make.py         # translates and checks stage 1 (SNES_STAGE=N: another)
 
-| routine | calls compared | the same |
+The captures are the project's own playthroughs, `tests/controls/simpsons2p`:
+
+| stage | captures | calls compared |
 |---|---|---|
-| `player_run_all`, the four players' update | 21,212 | 21,212 |
-| `check_collisions` | 20,375 | 20,375 |
-| `players_update_second_sprites` | 12,806 | 12,806 |
-| `spawn_stage_objects`, every stage's | 12,741 | 12,741 |
-| a goon's update | 4,124 | 4,124 |
-| a fireman's missile | 1,501 | 1,501 |
-| the camera's hold (an event) | 14 | 14 |
-| `move_objects` | 1,005 | 1,005 |
-| `share_out_attackers` | 794 | 794 |
-| `story_stage_1_end`, the closing scene | 801 | 801 |
-| `animate_enemy`, the goons', the players' and the second sprites' | 15,401 | 15,376; 13 are animations not here, 12 do not borrow an object's sprites (`make.py`, KNOWN) |
-| moves the goons seldom take, each alone, as any enemy calls it | 3,987 | 3,954, the other 33 stop at code not translated |
+| 1, with the players and the collisions in all stages | 114 | 144,298 |
+| 2 | 18 | 27,085 |
+| 3 | 14 | 30,935 |
+| 4 | 15 | 30,632 |
+| 5 | 14 | 22,526 |
+| 6 | 14 | 25,796 |
+| 7 | 15 | 33,408 |
+| 8 | 14 | 34,112 |
 
-The players' and collisions' rows are fourteen playthroughs; the seven of stages 2 to 8 were kept out until the
-translator passed the others. The compare leaves out the dead stack, the scratch bytes check.c names, what the palette's
+All give the same as the arcade's but those `make.py`'s KNOWN counts, a few captures a stage, each with its reason: what the console draws by itself
+(palettes, pictures, what clears the screen), animations that are not here, reads of a table's address. The check fails if their number
+changes. The compare leaves out the dead stack, the scratch bytes check.c names, what the palette's
 effects count with, and enemies that read tables of a bank not here. **What it does not show**: what is drawn, which
-is compared by eye with the arcade's pictures; and what the playthroughs do not run: with one goon, 5,149 of the 7,177
-instructions the players' unit was then (not counted again since). Of 30 one-bit changes made on purpose then to
-constants in code that runs, 24 were caught.
+is compared by eye with the arcade's pictures; and what the playthroughs do not run.
 
 - `play.c`: runs a whole cartridge without a picture, over a hundred times faster than the console, with buttons pressed
   at random, and stops at a crash, at code not translated or in a vertical blank that takes too long:
@@ -217,26 +265,20 @@ constants in code that runs, 24 were caught.
       cc -O2 -I ports/snes -o build/snes/play ports/snes/play.c
       build/snes/play build/snes/simpsons.sfc build/snes/simpsons.lbl 150000 1    # frames, seed
 
-  It found a goon's move no playthrough had (after 13,000 frames). With `BOT=FILE` in the environment the players go
-  for the goons instead, and `FILE` gets what they press (`demo.inc` is one). This cartridge has run 3.4 million frames at
-  random and 75,600 of the bot's (14 seeds) without a stop.
+  With `BOT=FILE` in the environment the players go for the goons instead, and `FILE` gets what they press (for `--pads`).
+  It goes on to the next stage's program if that one's `.lbl` is beside the first.
 
-**Speed.** With the SA-1 the console's part of a frame takes 198,000 clocks on average over the scripted playthrough of the whole
-stage, of the 295,000 of the picture; the SA-1's takes 58,000. 38 of its 8,400 frames go past, so a picture is shown twice. Eighteen runs of random play, 9,000 to 20,000
-frames each, had no stop.
+With the bot, 99 lives, Bart and Homer: eight games from stage 1 on, seven of which got over stage 2 too (the other lost), and eight each of the
+stages 3 to 8, to the stage's end and on into the next (stage 8's through the staff's names to the attract mode). None stopped.
 
-With the characters to choose: the bot and random pads have played each of the 20 pairs to the boss, 7,000 frames each, and the
-bot 15,000, without a stop; in 19 of the 20 it beat the boss, in the other it lost. Where a frame is late already
-(both players, the boss, three sounds at once) a voice can lose its ring's next half, some 90 ms.
-A goon's update takes about 9,800 clocks on average and 22,700 at most, 2.8 % and 6.5 % of a frame. The
-estimate gave 8,089 tuned and 11,200 mechanical, so the translator is some 1.2 times the tuned price: better than
-mechanical, not yet what the table above counts on. `move_objects`, all 32 objects, takes 39,400 (11 %): worth writing by hand.
+**Speed.** In those games the console's part of a frame takes 169,000 to 213,000 clocks on average, of the 295,000 of the
+picture; the SA-1's 77,000 to 106,000. Fewer than 2 % of the
+frames go past in stages 3, 4, 5, 7 and 8, 2 to 6 % in stages 1, 2 and 6: then a picture is shown twice. A voice can lose its ring's
+next half, some 90 ms, in a frame that is late already.
 
 ## What is left
 
-1. The other seven stages and the bonus rounds, character by character: their enemies, bosses and scenes
-   through the translator, their maps and frames through the converter.
-2. Size: the cartridge has the 8 MB an SA-1 can take. Stage 1 fills most of the first 4; the attract mode has 2.7 of the others,
-   Marge's and Lisa's frames and voices most of the rest. The other stages need compression, or a shorter attract mode.
-3. The other stages' songs, each with its instruments loaded with the stage.
-4. A run on a console.
+1. The two bonus rounds. There are 74 KB for them; more room: song 8000 as notes (some 236 KB), the sound images packed
+   each over the one before (19 KB).
+2. A run on a console.
+3. What Not as the arcade lists.

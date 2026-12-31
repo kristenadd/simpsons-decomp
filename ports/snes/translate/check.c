@@ -13,18 +13,26 @@
 static uint8_t bwram[0x20000], iram[0x800], *rom;
 #define ram bwram
 static int on_sa1 = 1;      /* which of the console's two CPUs runs (play.c has both) */
-static long rom_size, LISTS, PAGE, FIXED_ROM, WINDOW_ROM, TRAPPED, STOPPED[4];
+static int stops; static long rom_size, LISTS, PAGE, FIXED_ROM, WINDOW_ROM, TRAPPED, STOPPED[16];
 static uint32_t X, Y, S, PC, D, DB, PB, C;
 static int N, V, Z, CY, M;
 static uint64_t clocks;
 static uint8_t wram[0x20000], sa1_registers[0x100];
 static uint32_t arithmetic_a, arithmetic_low, arithmetic_rest;     /* 2251, 2306, 2308 */
-static int fault;
+static int fault, sa1_dma_done; static uint32_t gathered_at;
 
 static uint8_t g_blocks[4] = { 0, 1, 2, 3 };
+/* where a bank's upper half is in the cartridge: 00-1F, 20-3F, 80-9F and A0-BF are its first four megabytes, or with 80 in 2220-2223
+   the one those show in C0-FF too */
+static long half_of(uint32_t bank)
+{
+	const uint32_t area = (bank >> 5 & 1) | (bank >> 6 & 2);
+	return (long)(g_blocks[area] & 0x80 ? g_blocks[area] & 7 : area) << 20 | (long)(bank & 0x1F) << 15;
+}
 static uint8_t rd(uint32_t a)
 {
 	const uint32_t bank = a >> 16 & 0xFF, low = a & 0xFFFF;
+	if (gathered_at && on_sa1 && (PC >= 0x8000 || PB >= 0xC0) && bank == 0x40 && low >= gathered_at && low < gathered_at + 0x3000) fault = 9;      /* (play.c's: main.s has the sprites' cells there) */
 	if (bank >= 0x40 && bank < 0x50) { clocks += on_sa1 ? 4 : 8; return bwram[a & 0x1FFFF]; }
 	if (!on_sa1 && (bank == 0x7E || bank == 0x7F)) { clocks += 8; return wram[a & 0x1FFFF]; }
 	if ((bank & 0x7F) < 0x40)
@@ -35,18 +43,18 @@ static uint8_t rd(uint32_t a)
 		if (on_sa1 && low >= 0x2300 && low < 0x2310)
 		{
 			clocks += 2;
-			switch (low) { case 0x2306: return arithmetic_low; case 0x2307: return arithmetic_low >> 8; case 0x2308: return arithmetic_rest; case 0x2309: return arithmetic_rest >> 8; }
+			switch (low) { case 0x2301: return sa1_dma_done; case 0x2306: return arithmetic_low; case 0x2307: return arithmetic_low >> 8; case 0x2308: return arithmetic_rest; case 0x2309: return arithmetic_rest >> 8; }
 		}
 		if (low >= 0x8000)
 		{
-			const uint32_t at = ((bank & 0x3F) + (bank & 0x80 && rom_size > 0x200000 ? 0x40 : 0)) * 0x8000 + low - 0x8000;
+			const long at = (rom_size > 0x400000 ? half_of(bank) : (long)((bank & 0x3F) + (bank & 0x80 && rom_size > 0x200000 ? 0x40 : 0)) * 0x8000) + (long)low - 0x8000;
 			clocks += on_sa1 ? 2 : 8;
 			if ((long)at < rom_size) return rom[at];
 		}
 	}
 	if (bank >= 0xC0)               /* the cartridge in banks of 64 KB: four megabytes of its eight, the SA-1's 2220-2223 */
 	{
-		const long at = (long)g_blocks[bank >> 4 & 3] << 20 | (long)(a & 0xFFFFF);
+		const long at = (long)(g_blocks[bank >> 4 & 3] & 7) << 20 | (long)(a & 0xFFFFF);
 		if (at < rom_size) { clocks += on_sa1 ? 2 : 8; return rom[at]; }
 	}
 	fault = 1; return 0;
@@ -64,6 +72,14 @@ static void wr(uint32_t a, uint8_t v)
 		if (low >= 0x2200 && low < 0x2300)
 		{
 			clocks += on_sa1 ? 2 : 6; sa1_registers[low & 0xFF] = v;
+			if (low == 0x2237 && sa1_registers[0x30] == 0x84)       /* its DMA, ROM to the cartridge's RAM */
+			{
+				const uint8_t *r = sa1_registers + 0x32;
+				const uint32_t from = r[0] | r[1] << 8 | r[2] << 16, to = r[3] | r[4] << 8;
+				for (int i = 0; i < (r[6] | r[7] << 8); i++) bwram[(to + i) & 0xFFFF] = rd(from + i);
+				clocks += 2 * (r[6] | r[7] << 8); sa1_dma_done = 0x20;
+			}
+			if (low == 0x220B && v & 0x20) sa1_dma_done = 0;
 			if (low == 0x2254)      /* the arithmetic: 2250 1 divides, 0 multiplies, with signs */
 			{
 				const int32_t x = (int16_t)(sa1_registers[0x51] | sa1_registers[0x52] << 8);
@@ -254,14 +270,17 @@ static uint32_t moved(int bank, uint32_t at)
 }
 static void move_pointers(uint8_t *work)
 {
-	for (uint32_t o = 0xD40; o < 0x1640; o += 0x60)
+	for (uint32_t o = 0xD40; o < 0x16A0; o += 0x60)
 	{
-		const int bank = rom[FIXED_ROM + (o < 0xF80 ? 0x7596 : o < 0x1280 ? 0x73D1 : 0x74FA) + (int8_t)work[o + 1]];
-		for (int k = 0x2A; k <= 0x48; k += 0x1E)
+		const int bank = rom[FIXED_ROM + (o < 0xF80 ? 0x7596 : o < 0x1280 ? 0x73D1 : o < 0x1640 ? 0x74FA : 0x75CB) + (int8_t)work[o + 1]];
+		for (int k = 0x2A; k <= 0x48; k += k == 0x32 ? 6 : k == 0x38 ? 16 : 4)
 		{
+			if ((k == 0x2E && bank != 31) || (k == 0x32 && (bank != 30 || (work[o + 1] != 232 && work[o + 1] != 233 && work[o + 1] != 42))) || (k == 0x38 && (bank != 21 || work[o + 1] != 253))) continue;      /* (an actor's script, a scripted object's, a door's) */
 			const uint32_t at = moved(bank, (uint32_t)(work[o + (uint32_t)k] << 8 | work[o + (uint32_t)k + 1]));
 			work[o + (uint32_t)k] = (uint8_t)(at >> 8);
 		}
+		if (bank == 22 && o >= 0x1280 && work[o + 1] == 6) work[o + 0x3E] = (uint8_t)(moved(bank, (uint32_t)(work[o + 0x3E] << 8 | work[o + 0x3F])) >> 8);      /* (what a shaken tree lets fall) */
+		if (bank == 26 && work[o + 1] == 254) work[o + 0x2C] = (uint8_t)(moved(bank, (uint32_t)(work[o + 0x2C] << 8 | work[o + 0x2D])) >> 8);      /* (the head of the dream's boss's chain: its path) */
 	}
 }
 /* the actors' places in their scripts (2E) */
@@ -270,8 +289,20 @@ static void move_scripts(uint8_t *work)
 	for (uint32_t o = 0xA40; o < 0x1700; o += 0x60) for (int k = 0x2A; k <= 0x2E; k += 4)
 		work[o + (uint32_t)k] = (uint8_t)(moved(31, (uint32_t)(work[o + (uint32_t)k] << 8 | work[o + (uint32_t)k + 1])) >> 8);
 }
+static void move_players_scripts(uint8_t *work)
+{
+	/* (and whoever else it moves: their own code, of other banks, has no pointer there) */
+	for (uint32_t o = 0xA40; o < 0x1640; o += o < 0xD40 ? 0xC0 : 0x60) if (o < 0xD40 || rom[FIXED_ROM + (o < 0xF80 ? 0x7596 : o < 0x1280 ? 0x73D1 : 0x74FA) + (int8_t)work[o + 1]] != 31) work[o + 0x2E] = (uint8_t)(moved(31, (uint32_t)(work[o + 0x2E] << 8 | work[o + 0x2F])) >> 8);
+}
+#ifndef STAGE_7
+#define STAGE_7 0
+#endif
+
+#ifndef STAGE_5
+#define STAGE_5 0     /* (type 32 is the bear in the fifth stage) */
+#endif
 static uint32_t trail[1024];      /* the last places run (-v) */
-static int stopped(void) { const long at = (long)(PB << 16 | PC); return at == STOPPED[0] || at == STOPPED[1] || at == STOPPED[2] || at == STOPPED[3]; }
+static int stopped(void) { const long at = (long)(PB << 16 | PC); for (int i = 0; i < 16; i++) if (STOPPED[i] && at == STOPPED[i]) return 1; return 0; }
 static uint32_t big(const uint8_t *p) { return p[0] << 8 | p[1]; }
 static uint8_t seen(uint32_t a)      /* the arcade's RAM as the translated code left it */
 {
@@ -283,10 +314,12 @@ int main(int argc, char **argv)
 	FILE *f = fopen(argv[1], "rb");
 	long value; char name[128];
 	const int verbose = argc > 4 && !strcmp(argv[argc - 1], "-v");
+	/* (the cases before a frame are not looked at: those of the scenes before the stage, make.py) */
+	const uint32_t from = getenv("CHECK_FROM") ? (uint32_t)atoi(getenv("CHECK_FROM")) : 0;
 	const char *routine = argc > 4 && argv[4][0] != '-' ? argv[4] : NULL;
 	long direct = -1;
-	const int every = argc > 4 && !strcmp(argv[argc - 1], "-every");
-	const int scripts = routine && (!strcmp(routine, "stage_1_events") || !strcmp(routine, "story_stage_1_end"));
+	const int every = argc > 4 && (!strcmp(argv[4], "-every") || !strcmp(argv[argc - 1], "-every"));
+	const int scripts = routine && (!strcmp(routine, "stage_1_events") || !strcmp(routine, "stage_2_events") || !strcmp(routine, "story_stage_2_end") || !strcmp(routine, "story_stage_1_end"));
 	const int shades = routine && (!strcmp(routine, "stage_over") || !strcmp(routine, "stage_players_exit"));
 	const int moves = routine && !strcmp(routine, "move_objects");
 	const int plays = routine && !strcmp(routine, "player_run_all");
@@ -304,10 +337,7 @@ int main(int argc, char **argv)
 		if (!strcmp(name, "FIXED_ROM")) FIXED_ROM = value;
 		if (!strcmp(name, "ANIMATION_LIST")) LISTS = value & 0x3FFFFF;
 		if (!strcmp(name, "WINDOW_ROM")) WINDOW_ROM = value;
-		if (!strcmp(name, "stopped_enemies")) STOPPED[0] = value;
-		if (!strcmp(name, "stopped_players")) STOPPED[1] = value;
-		if (!strcmp(name, "stopped_scenery")) STOPPED[2] = value;
-		if (!strcmp(name, "stopped_stage")) STOPPED[3] = value;
+		if (!strncmp(name, "stopped_", 8) && stops < 16) STOPPED[stops++] = value;      /* (a unit each) */
 	}
 	fclose(f);
 	{
@@ -337,17 +367,23 @@ int main(int argc, char **argv)
 		while (fscanf(g, "al %lx .%127s\n", &value, name) == 2) for (int i = 0; i < count; i++) if (!strcmp(name, listed[i])) labels[i] = value;
 		fclose(g);
 	}
+	const int phases = list && strstr(argv[5], ".phases") != NULL;      /* (a later stage's phases: the actors' scripts, and nothing left out) */
 	int which = 0;
 	static uint32_t trace[1 << 20]; static uint8_t pre[STATE], post[STATE];
 	while (fread(head, 4, 3, f) == 3)
 	{
 		fread(trace, 4, head[2], f); fread(pre, 1, STATE, f); fread(post, 1, STATE, f);
-		const uint32_t x = big(pre + 2), u = big(pre + 6), s = big(pre + 8), type = pre[12 + x - 0x4000 + 1];
+		const uint32_t x = big(pre + 2), u = big(pre + 6), s = big(pre + 8), type = x >= 0x4000 && x < 0x6000 ? pre[12 + x - 0x4000 + 1] : 0;
 		static const uint8_t goon[] = { 0, 2, 3, 22, 29, 31, 37, 44, 63, 233, 235 };
 		const int known = x >= 0x5280 ? x < 0x5640 || type == 0 : x >= 0x4F80 ? memchr(goon, (int)type, sizeof(goon)) != NULL : type == 10;
-		if (scripts) { move_scripts(pre + 12); move_scripts(post + 12); }
-		else { move_pointers(pre + 12); move_pointers(post + 12); }
-		if (animates ? (pre[12 + x - 0x4000] & 0x10) /* (drawn at another size) */ || (!rom[LISTS + 2 * pre[12 + x - 0x4000 + 4]] && !rom[LISTS + 2 * pre[12 + x - 0x4000 + 4] + 1]) : !routine && !every && !list && !known) { foreign++; continue; }
+		if (head[0] < from) { foreign++; continue; }
+		if (scripts || phases) { move_scripts(pre + 12); move_scripts(post + 12); }
+		else
+		{
+			move_pointers(pre + 12); move_pointers(post + 12);
+			if (x == 0x5640 && type == 3) { move_players_scripts(pre + 12); move_players_scripts(post + 12); }     /* (an event of actors) */
+		}
+		if (animates ? (!rom[LISTS + 2 * pre[12 + x - 0x4000 + 4]] && !rom[LISTS + 2 * pre[12 + x - 0x4000 + 4] + 1]) : !routine && !every && !list && !known) { foreign++; continue; }
 		if (list) { for (which = 0; which < count && places[which] != head[1]; which++) { } if (which == count || !labels[which]) { foreign++; continue; } direct = labels[which]; }
 		memset(ram, 0xEE, sizeof(ram));
 		memcpy(ram + 0x4000, pre + 12, 0x2000);
@@ -371,7 +407,8 @@ int main(int argc, char **argv)
 		if (stopped())
 		{
 			trapped++;
-			if (verbose) printf("trap: frame %u type %u at %02X%02X%02X\n", head[0], type, ram[TRAPPED + 2], ram[TRAPPED + 1], ram[TRAPPED]);
+			if (verbose) printf("trap: frame %u type %u at %02X%02X%02X, character %02X animation %02X\n", head[0], type, ram[TRAPPED + 2], ram[TRAPPED + 1], ram[TRAPPED],
+				pre[12 + x - 0x4000 + 4], pre[12 + x - 0x4000 + 5]);
 			continue;
 		}
 		total += clocks; if (clocks > worst) worst = clocks;
@@ -384,7 +421,7 @@ int main(int argc, char **argv)
 				/* the palette's effects are left out (by_hand.s): what they count with. And the players' tables are 1000 lower
 				   in the window (translate.py, MOVED): the pointer a second sprite (4AA0 and each C0 on) keeps at 64 - 60 */
 				if (plays && (a == 0x487F || (a >= 0x48E8 && a < 0x48EB))) continue;
-				if ((shades || type == 31) && (a == 0x487F || a == 0x487E || (a >= x + 0x53 && a < x + 0x57) || (a >= 0x48E8 && a < (shades ? 0x48FC : 0x48F0)))) continue;      /* (boss_shade_by_vitality's own) */
+				if ((shades || type == 31 || (every && (type == 5 || type == 25 || (type == 32 && STAGE_5) || (type == 55 && x < 0x5280 && STAGE_7)))) && (a == 0x487F || a == 0x487E || (a >= x + 0x53 && a < x + 0x57) || (a >= 0x48E8 && a < (shades ? 0x48FC : 0x48F0)))) continue;      /* (boss_shade_by_vitality's own) */
 				if (shades && (a == 0x487F || a == 0x48F0 || a == 0x48F1)) continue;
 				if (type == 22 && a >= x + 0x1C && a < x + 0x23) continue;      /* (its setup runs into its routines' addresses) */
 				if (plays && a >= 0x4AA4 && a < 0x4D40 && (a - 0x4AA4) % 0xC0 == 0 && post[12 + a - 0x4000] >= 0x7D && post[12 + a - 0x4000] < 0x80
@@ -399,11 +436,11 @@ int main(int argc, char **argv)
 			if (!routine && !list && X != big(post + 2)) { differences++; at += (size_t)snprintf(text + at, sizeof(text) - at, " X %04X not %04X", X, big(post + 2)); }
 			if (S != 0x2F0) { differences++; at += (size_t)snprintf(text + at, sizeof(text) - at, " S %04X", S); }
 		}
-		if (list && differences && pre[12 + 0x80E] != 20 && !(pre[12 + 0x80E] == 21 && strstr(listed[which], "fat_goon")) && !(pre[12 + 0x80E] == 23 && type == 2)) { foreign++; continue; }    /* (an enemy of another bank read its own tables in the window) */
+		if (list && !phases && differences && pre[12 + 0x80E] != 20 && !(pre[12 + 0x80E] == 21 && strstr(listed[which], "fat_goon")) && !(pre[12 + 0x80E] == 23 && type == 2)) { foreign++; continue; }    /* (an enemy of another bank read its own tables in the window) */
 		if (differences) bad_of[which]++; else good_of[which]++;
 		if (differences) { bad++; if (verbose || bad <= 12) printf("frame %u type %u X %04X:%s\n", head[0], type, x, text); }
 		else good++;
-		if (verbose && fault) { printf("trail:"); for (int i = 1024; i > 0; i--) if (steps >= (uint64_t)i) printf(" %06X", trail[(steps - (uint64_t)i) & 1023]); printf(" S %04X X %04X Y %04X C %04X\n", S, X, Y, C); }
+		if (verbose && (fault || ((every || phases) && differences))) { printf("trail:"); for (int i = 1024; i > 0; i--) if (steps >= (uint64_t)i) printf(" %06X", trail[(steps - (uint64_t)i) & 1023]); printf(" S %04X X %04X Y %04X C %04X\n", S, X, Y, C); }
 	}
 	printf("%s: %u updates, %u the same, %u different, %u stopped at code not translated (%u of other enemies left out)\n", argv[3], cases, good, bad, trapped, foreign);
 	for (int i = 0; i < count; i++) if (good_of[i] || bad_of[i]) printf("routine %s: %u the same, %u different\n", listed[i], good_of[i], bad_of[i]);

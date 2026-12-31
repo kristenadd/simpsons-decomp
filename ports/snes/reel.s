@@ -1,4 +1,6 @@
 ; reel.s: the screens nobody plays (the attract mode), as reel/reel.cpp wrote them: a list of what each vertical blank copies.
+; It is packed: the SA-1 unpacks it into a ring in the cartridge's RAM (where the arcade's memory is while a stage is played),
+; as far ahead of the picture as there is room
 ; The two layers' tiles and maps are where the street has them; the third layer is the reel's own
 .include "reels.inc"
 
@@ -7,6 +9,14 @@ START_BUTTON  = $1000
 DEMO_FRAMES   = 1400            ; the attract's game, as long as the arcade's,
 DEMO_SKIPS    = TITLE_STEPS     ; whose pads (demo.inc) begin with the title card, which it has not
 PRESS_START   = 1200            ; how long the title waits for start
+
+REEL_RING     = $4000           ; the ring, 40:4000-FFFF (reel.cpp has the same)
+REEL_RING_BYTES = $C000
+REEL_FROM     = $3760           ; in the SA-1's RAM: the packed reel, address and bank,
+REEL_READ     = $3764           ; the record the vertical blank is at,
+REEL_READY    = $3766           ; the records there are so far,
+REEL_STOP     = $3768           ; not 0: no more of it
+REEL_CODE     = $3400           ; the unpacking, which writes its own banks
 
 .zeropage
 reel_at:        .res 4          ; the next record,
@@ -17,6 +27,8 @@ reel_count:     .res 2          ; and its copies left
 reel_on:        .res 2          ; not 0: the vertical blank is the reel's
 reel_over:      .res 2
 reel_tick:      .res 2
+reel_taken:     .res 2          ; the records done
+reel_late:      .res 2          ; the blanks a record was not there yet
 reel_sound:     .res 2
 start_held:     .res 2
 start_mask:     .res 2          ; the buttons that count as it
@@ -41,7 +53,6 @@ attract:
     lda #START_BUTTON
     sta start_mask
 @round:
-    jsr reel_banks
     PLAY_REEL reel_family
     bcs @title
     jsr attract_game
@@ -70,8 +81,23 @@ attract:
 ; a reel from A (its address), X (bank) to its end, carry clear, or until start, carry set
 play_reel:
     .a16
+    pha
+    phx
+    jsr wait_code
+    plx
+    pla
+    sta REEL_FROM
+    stx REEL_FROM + 2
+    lda #REEL_RING
     sta reel_at
-    stx reel_at + 2
+    sta REEL_READ
+    lda #$0040
+    sta reel_at + 2
+    stz REEL_READY
+    stz REEL_STOP
+    stz reel_taken
+    lda #JOB_REEL
+    sta SA1_JOB
     BYTE_A
     stz $4200
     lda #$80
@@ -95,6 +121,9 @@ play_reel:
     stz reel_stay
     stz reel_over
     stz reel_sound
+:   jsr sound_pump
+    lda REEL_READY
+    beq :-
     lda #$0001
     sta reel_on
     jsr screen_on
@@ -110,19 +139,22 @@ play_reel:
     lda reel_over
     beq @frame
     clc
-    rts
+    bra :+
 @pressed:
     sec
-    rts
+:   lda #$0001
+    sta REEL_STOP
+    jmp wait_code               ; (the carry stays)
 
 reel_wait:
     .a16
     lda reel_tick
     pha
-:   jsr sound_pump
+reel_spin:                      ; (play.c: the picture's work ends here)
+    jsr sound_pump
     lda reel_tick
     cmp 1,s
-    beq :-
+    beq reel_spin
     pla
     rts
 
@@ -183,7 +215,6 @@ attract_game:
     sta PICK
     dec a
     sta PICK + 2
-    jsr stage_banks
     lda #JOB_START
     sta SA1_JOB
     jsr demo_begin
@@ -214,7 +245,6 @@ attract_game:
     lda #SOUND_SILENCE
     jsr play_sound
     jsr wait_code
-    jsr reel_banks
     plp
     rts
 
@@ -228,28 +258,22 @@ reel_nmi:
     dec reel_stay
     jmp @lit
 @record:
-    lda [reel_at]
+    lda REEL_READY
+    cmp reel_taken
+    bne :+
+    inc reel_late               ; not yet: the picture stays as it is
+    jmp nmi_done
+:   lda [reel_at]
     sta reel_head               ; its frames, and its flags
     bit #$2000
     beq :+
     inc reel_over               ; the end: the last picture stays
     jmp @lit
-:   bit #$4000
-    beq :+
-    ldy #12                     ; the next one is elsewhere
-    lda [reel_at],y
-    tax
-    ldy #14
-    lda [reel_at],y
-    sta reel_at + 2
-    stx reel_at
-    bra @record
 :   and #$00FF
     sta reel_stay
     lda reel_head
     bit #$1000
     beq :+
-    ldy #18                     ; nothing but its frames
     jmp @next
 :   BYTE_A
     lda #$80
@@ -264,18 +288,17 @@ reel_nmi:
     xba
     sta reel_sound
 :   ; the colours
-    ldy #14
+    ldy #12
     lda [reel_at],y
     beq :+
+    sta $4302
     BYTE_A
+    lda #$40
     sta $4304
     stz $2121
     WORD_A
     lda #$2200
     sta $4300
-    ldy #12
-    lda [reel_at],y
-    sta $4302
     lda #$0100
     sta $4305
     BYTE_A
@@ -318,7 +341,6 @@ reel_nmi:
     dec reel_count
     bne @copy
 @scroll:
-    phy
     BYTE_A
     lda #$80
     sta $2115
@@ -331,12 +353,12 @@ reel_nmi:
     sta $210D + index
 .endrepeat
     WORD_A
-    ply
 @next:
-    tya
-    clc
-    adc reel_at
+    ldy #14
+    lda [reel_at],y
     sta reel_at
+    sta REEL_READ
+    inc reel_taken
     lda reel_head
     bpl @lit
     BYTE_A                      ; what took more than a blank is shown from the next one on
@@ -351,3 +373,120 @@ reel_nmi:
     sta $2100
     WORD_A
     jmp nmi_done
+
+; ---- the SA-1's part (JOB_REEL): reel.cpp's packer, back to the reel. Copied to its own RAM, where the banks are written into it
+REEL_NEED = $00                 ; (the arcade's page, which nothing uses meanwhile)
+REEL_Y    = $02
+REEL_X    = $04
+REEL_LONG = $06
+unpack_reel:
+    .a16
+    .i16
+    ldx #UNPACK_BYTES & $FFFE
+:   lda f:unpack,x
+    sta f:REEL_CODE,x
+    dex
+    dex
+    bpl :-
+    phb
+    lda f:REEL_FROM + 2
+    jsl REEL_CODE + unpack_banks - unpack
+    lda f:REEL_FROM
+    tax
+    jsl REEL_CODE
+    plb
+    rts
+
+unpack:
+    ldy #REEL_RING
+    bra unpack_packet
+unpack_none:
+    rtl
+unpack_packet:
+unpack_1:
+    lda f:$000000,x             ; how much of the ring it takes
+    inx
+    inx
+    sta z:REEL_NEED
+    cmp #$0000
+    beq unpack_none
+unpack_wait:
+    lda f:REEL_STOP
+    bne unpack_done
+    sty z:REEL_Y
+:   lda f:REEL_READ             ; (the console writes it a byte at a time: twice the same is all of it)
+    cmp f:REEL_READ
+    bne :-
+    clc
+    sbc z:REEL_Y
+    bcs :+
+    adc #REEL_RING_BYTES
+:   cmp z:REEL_NEED
+    bcc unpack_wait
+unpack_token:
+unpack_2:
+    lda f:$000000,x
+    inx
+    bit #$0080
+    bne unpack_again
+    and #$007F
+    cmp #$007F
+    beq unpack_special
+unpack_3:
+    mvn #$00, #$40
+    bra unpack_token
+unpack_again:                         ; what the ring has already
+    and #$007F
+    inc a
+    inc a
+    sta z:REEL_LONG
+unpack_4:
+    lda f:$000000,x
+    inx
+    inx
+    stx z:REEL_X
+    tax
+    lda z:REEL_LONG
+    mvn #$40, #$40
+    ldx z:REEL_X
+    bra unpack_token
+unpack_special:
+unpack_5:
+    lda f:$000000,x
+    inx
+    and #$00FF
+    beq unpack_end
+    lsr
+    beq unpack_bank
+    ldy #REEL_RING
+    bra unpack_token
+unpack_bank:
+    ldx #$0000
+    lda f:REEL_CODE + unpack_1 - unpack + 3
+    inc a
+    phk
+    per unpack_on - 1
+    bra unpack_banks
+unpack_on:
+    bra unpack_token
+unpack_end:
+    tya
+    bne :+
+    ldy #REEL_RING
+:   lda f:REEL_READY
+    inc a
+    sta f:REEL_READY
+    brl unpack_packet
+unpack_done:
+    rtl
+unpack_banks:                   ; the bank, A, where the reel is
+    BYTE_A
+    sta f:REEL_CODE + unpack_1 - unpack + 3
+    sta f:REEL_CODE + unpack_2 - unpack + 3
+    sta f:REEL_CODE + unpack_3 - unpack + 2
+    sta f:REEL_CODE + unpack_4 - unpack + 3
+    sta f:REEL_CODE + unpack_5 - unpack + 3
+    WORD_A
+    rtl
+UNPACK_BYTES = * - unpack
+.assert UNPACK_BYTES < $0200, error, "unpack"

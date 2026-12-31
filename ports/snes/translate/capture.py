@@ -88,6 +88,39 @@ for _script, _frames in (("stage1", 11400), ("two_players", 9000), ("join", 1100
     CAPTURES[f"{_script}.scenery"] = (_script, _frames, 5, ("7C824", "7C826"))
     CAPTURES[f"{_script}.stage_1_events"] = (_script, 2200, 1, ("7B084", "7B086"))
     CAPTURES[f"{_script}.rank_update"] = (_script, _frames, 20, ("7B0A1", "7B0A4"))
+# stage 2's, from its title to its end (KRUSTYLAND: what is checked with SNES_STAGE=2)
+for _script in ("stage2",):
+    CAPTURES[f"{_script}.scenery"] = (_script, 17300, 5, ("7C824", "7C826"), 2560)
+    CAPTURES[f"{_script}.children"] = (_script, 17300, 5, ("7C857", "7C859"), 2560)
+    CAPTURES[f"{_script}.events"] = (_script, 17300, 3, ("7C886", "7C888"), 2560)
+    CAPTURES[f"{_script}.boss"] = (_script, 17300, 3, UPDATE, 12000)
+    CAPTURES[f"{_script}.stage_2_events"] = (_script, 2820, 1, ("7B084", "7B086"), 2560)
+    CAPTURES[f"{_script}.rank_update"] = (_script, 17000, 20, ("7B0A1", "7B0A4"), 2560)
+    CAPTURES[f"{_script}.player_run_all_late"] = (_script, 17300, 9, PLAYERS, 12000)
+CAPTURES["stage2.stage_over"] = ("stage2", 17300, 1, ("7B126", "7B135"), 16000)
+CAPTURES["stage2.stage_players_exit"] = ("stage2", 17300, 1, ("7B136", "7B165"), 16000)
+CAPTURES["stage2.story_stage_2_end"] = ("stage2", 17300, 1, ("7A3AF", "7A3B2"), 16000)
+CAPTURES["stage2.stage_2_end"] = ("stage2", 17300, 1, ("7A3DB", "7A3DE"), 16000)
+# a later stage's, from its title to its end: every enemy, what is thrown, the scenery, the events, and the routines of
+# its phases alone, by name
+PHASES = {3: "stage_3_forest_events stage_3_cemetery_events cemetery_scroll_update clear_enemy_objects "
+             "clear_list_1_objects stage_over story_stage_3_end",
+          4: "stage_4_events stage_over clear_enemy_objects story_stage_4_end",
+          5: "stage_5_events stage_over clear_enemy_objects story_stage_5_end stage_5_end",
+          6: "stage_6_events stage_over clear_enemy_objects stage_6_end stage_6_wake",
+          7: "stage_7_events stage_over clear_enemy_objects stage_7_scene story_stage_7_end stage_7_end stage_7_next_part",
+          8: "stage_8_events stage_over clear_enemy_objects stage_8_start story_burns_robot_entrance story_stage_8_end stage_8_end"}
+for _stage, _routines in PHASES.items():
+    _script, _end = f"stage{_stage}", (11400, 17300, 25554, 23500, 24970, 25500, 25712, 30180)[_stage - 1]
+    CAPTURES[f"{_script}.enemies"] = (_script, _end, 25, UPDATE, 2560)
+    CAPTURES[f"{_script}.scenery"] = (_script, _end, 9, ("7C824", "7C826"), 2560)
+    CAPTURES[f"{_script}.children"] = (_script, _end, 5, ("7C857", "7C859"), 2560)
+    CAPTURES[f"{_script}.events"] = (_script, _end, 5, ("7C886", "7C888"), 2560)
+    CAPTURES[f"{_script}.rank_update"] = (_script, _end, 20, ("7B0A1", "7B0A4"), 2560)
+    CAPTURES[f"{_script}.player_run_all_late"] = (_script, _end, 9, PLAYERS, 12000)
+    CAPTURES[f"{_script}.check_collisions_late"] = (_script, _end, 9, COLLISIONS, 12000)
+    CAPTURES[f"{_script}.animate_enemy"] = (_script, _end, 29, ("7937F", "79381"), 2560)
+    CAPTURES[f"{_script}.phases"] = (_script, _end, 9, _routines.split(), 2560)
 CAPTURES["stage1.boss"] = ("stage1", 11400, 1, UPDATE, 9150)
 CAPTURES["stage1.stage_over"] = ("stage1", 11400, 1, ("7B126", "7B135"))
 CAPTURES["stage1.stage_players_exit"] = ("stage1", 11400, 1, ("7B136", "7B165"))
@@ -97,6 +130,7 @@ CAPTURES["stage1.children_late"] = ("stage1", 11400, 2, ("7C857", "7C859"), 9150
 CAPTURES["stage1.player_run_all_late"] = ("stage1", 11400, 3, PLAYERS, 9150)
 for _stage in range(1, 9):
     CAPTURES[f"stage{_stage}.shared_moves"] = (f"stage{_stage}", 14000, 20, None)
+LENGTHS = 11400, 17300, 26500, 23500, 26000, 25500, 27000, 45000     # the stages' scripts, until the next step
 HOOK = r"""
 // (capture.py) a case: frame, first place, places run, those places, then the state before and after:
 // D X Y U S CC, the work RAM, tile RAM 1800-18FF, words high byte first
@@ -134,8 +168,19 @@ struct Capture
 		return o;
 	}
 
+	// CAP_SEEN=FILE: which places run from the frame CAP_FROM on, a word a line, with the first frame of each
+	std::vector<uint32_t> ran = std::vector<uint32_t>(getenv("CAP_SEEN") ? 0x80000 : 0);
+	~Capture()
+	{
+		if (ran.empty()) return;
+		FILE *out = fopen(getenv("CAP_SEEN"), "w");
+		for (uint32_t place = 0; place < 0x80000; place++) if (ran[place]) fprintf(out, "%06X %u\n", place, ran[place]);
+		fclose(out);
+	}
+
 	void at(uint32_t place)
 	{
+		if (!ran.empty() && !ran[place] && uint32_t(simpsons_board.frame) >= strtoul(getenv("CAP_FROM"), nullptr, 10)) ran[place] = simpsons_board.frame;
 		if (!file || (!inside && uint32_t(simpsons_board.frame) < from)) return;
 		if (inside && (entries.empty() ? place == back && g_cpu->s() == stack : g_cpu->s() == uint16_t(stack + 2)))
 		{
@@ -200,8 +245,8 @@ def build():
 
 def capture(name):
     script, frames, every, places, *start = CAPTURES[name]
-    call, back = places or ("0", "0")
-    listed = {} if places else {"CAP_LIST": str(OUT / "shared_moves.txt")}
+    listed = {"CAP_LIST": str(OUT / f"{name}.txt" if places else OUT / "shared_moves.txt")} if not isinstance(places, tuple) else {}
+    call, back = ("0", "0") if listed else places
     command = [str(WORK / "kref"), "--rom", str(ROOT / "rom/simpsons2p.zip"), "--script",
                str(ROOT / f"tests/controls/simpsons2p/{script}.txt")] + (["--frames", str(frames)] if frames else [])
     subprocess.run(command, check=True, stdout=subprocess.DEVNULL, env=dict(
@@ -209,13 +254,30 @@ def capture(name):
     return name
 
 
+def seen(jobs):
+    """seen.py's question: which places a script runs, [(script, first frame, frames)]"""
+    def run(job):
+        script, first, frames = job
+        subprocess.run([str(WORK / "kref"), "--rom", str(ROOT / "rom/simpsons2p.zip"), "--script", str(ROOT / f"tests/controls/simpsons2p/{script}.txt"),
+                        "--frames", str(frames)], check=True, stdout=subprocess.DEVNULL,
+                       env=dict(os.environ, CAP_SEEN=str(OUT / f"{script}.seen"), CAP_FROM=str(first)))
+    OUT.mkdir(parents=True, exist_ok=True)
+    with ThreadPoolExecutor(max(1, (os.cpu_count() or 2) // 2)) as pool:
+        list(pool.map(run, jobs))
+
+
 if __name__ == "__main__":
     build()
+    if "--seen" in sys.argv:    # (every stage's, from where it begins)
+        sys.exit(seen([(f"stage{stage}", 1700 if stage == 1 else 2572, frames) for stage, frames in enumerate(LENGTHS, 1)]))
     OUT.mkdir(parents=True, exist_ok=True)
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import translate
     places = {name: place for place, name in translate.load()[2].items()}
     (OUT / "shared_moves.txt").write_text("".join(f"{places[name]:06X} {name}\n" for name in SHARED_MOVES))
+    for name, (_, _, _, routines, *_) in CAPTURES.items():
+        if isinstance(routines, list):
+            (OUT / f"{name}.txt").write_text("".join(f"{places[routine]:06X} {routine}\n" for routine in routines))
     with ThreadPoolExecutor(max(1, (os.cpu_count() or 2) // 2)) as pool:
         for done in pool.map(capture, [name for name in CAPTURES
                                        if not ARGUMENTS or any(part in name for part in ARGUMENTS)]):

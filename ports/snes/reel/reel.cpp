@@ -12,10 +12,10 @@
    where the arcade changes more than the console can copy, a picture stays for some frames. A scene begins with the screen
    off. A palette's colours are the arcade's pens, so that its fades are the console's too.
 
-   A record (main.s's play_reel), a vertical blank: byte the frames it stays, byte flags (80 the screen is off, 40 the next
-   record is where the palette's address says, 20 the end), word a sound, words the scrolls of the first layer and of the
-   second (x, y), the palette's address and bank (words; 0: the same), word its copies; each copy: words video RAM, address,
-   bank and 2115 (80, or 81: down a column), bytes. */
+   A record (main.s's play_reel), a vertical blank: byte the frames it stays, byte flags (80 the screen is off, 10 nothing but its
+   frames, 20 the end), word a sound, words the scrolls of the first layer and of the second (x, y), the palette's place
+   in the ring (0: the same), the next record's, word its copies; each copy: words video RAM, place, bank and 2115 (80, or 81:
+   down a column), bytes. The records are packed (packer). */
 #include "layers.h"
 #include <algorithm>
 #include <array>
@@ -26,7 +26,6 @@
 #include <random>
 #include <set>
 #include <string>
-#include <unordered_map>
 #include <vector>
 using std::vector;
 
@@ -42,33 +41,65 @@ using tile = std::array<uint8_t, 64>;       /* pens of the tile's palette, 0 see
 struct run { int video; uint32_t from; int bytes, down = 0; };
 
 static vector<uint8_t> g_out; static uint32_t g_base; static std::string g_preview;
-static std::unordered_multimap<std::string, uint32_t> g_known;       /* every 16 bytes of what is placed: where it begins */
-
-/* the data's place for the console: where the same bytes are already, as a part of something else or alone, or new */
-static uint32_t place(const vector<uint8_t> &data)
-{
-	constexpr size_t KEY = 16; const size_t key = std::min(KEY, data.size());
-	if (data.size() >= KEY)
-	{
-		auto [from, to] = g_known.equal_range(std::string((const char *)data.data(), KEY));
-		for (; from != to; ++from)
-		{
-			const uint32_t at = from->second;
-			if (at + data.size() <= g_out.size() && at / 0x10000 == (at + data.size() - 1) / 0x10000 && !memcmp(&g_out[at], data.data(), data.size())) return g_base + at;
-		}
-	}
-	if (g_out.size() / 0x10000 != (g_out.size() + data.size() - 1) / 0x10000) g_out.resize((g_out.size() / 0x10000 + 1) * 0x10000, 0xFF);
-	const uint32_t at = (uint32_t)g_out.size(); g_out.insert(g_out.end(), data.begin(), data.end());
-	for (size_t i = 0; key == KEY && i + KEY <= data.size(); i += KEY)
-	{
-		std::string own((const char *)&data[i], KEY);
-		if (g_known.count(own) < 100000) g_known.emplace(own, at + (uint32_t)i);
-	}
-	return g_base + at;
-}
+static vector<vector<uint8_t>> g_pieces;     /* what the records copy: a run's 'from' is its number here, from 1 */
+static uint32_t place(const vector<uint8_t> &data) { g_pieces.push_back(data); return (uint32_t)g_pieces.size(); }
 static void word(vector<uint8_t> &to, int value) { to.push_back((uint8_t)value); to.push_back((uint8_t)(value >> 8)); }
 
-/* the records, in stretches of their own: written once all is known */
+/* A reel as the SA-1 unpacks it, ahead of the picture, into a ring in the cartridge's RAM: a packet a record, the record and
+   then its data. Everything has its place in the ring here already. A packet: a word, how much of the ring it takes, 0 the
+   reel's end; then a byte n at a time: 00-7E the n + 1 bytes that follow; 80-FF (n & 7F) + 3 bytes from a place in the ring, a
+   word; 7F and 0 the packet's end, 1 on in the cartridge's next bank, 2 on at the ring's beginning */
+constexpr int RING = 0xC000, RING_AT = 0x4000;       /* (main.s has the same) */
+struct packer
+{
+	struct packet { long from, to, need; };         /* of 'bytes'; how much of the ring */
+	vector<uint8_t> bytes; vector<long> at;         /* a byte's place, counted on without the ring's turns */
+	vector<packet> packets; long now = 0;
+	int room(int size) { if (now % RING + size > RING) now += RING - now % RING; return (int)(RING_AT + now % RING); }
+	void put(const vector<uint8_t> &data) { for (uint8_t b : data) { bytes.push_back(b); at.push_back(now++); } }
+	uint32_t write()
+	{
+		constexpr int LEAST = 3, MOST = 130, TRIES = 800; const long n = (long)bytes.size();
+		vector<int> longest(n), source(n); std::vector<long> head(1 << 16, -1), before(n, -1);
+		vector<bool> begins(n + 1); for (auto &p : packets) begins[p.from] = true;
+		/* how far a token from i can go: to its packet's end or the ring's */
+		vector<int> free(n + 1, 0); for (long i = n; i--;) free[i] = i + 1 == n || begins[i + 1] || at[i + 1] != at[i] + 1 || at[i + 1] % RING == 0 ? 1 : std::min(free[i + 1] + 1, 1 << 20);
+		vector<int> whole(n + 1, 0); for (long i = n; i--;) whole[i] = i + 1 == n || at[i + 1] != at[i] + 1 || at[i + 1] % RING == 0 ? 1 : std::min(whole[i + 1] + 1, 1 << 20);
+		for (long i = 0; i + 2 < n; i++)
+		{
+			const unsigned h = (bytes[i] | bytes[i + 1] << 8 | (unsigned)bytes[i + 2] << 16) * 2654435761u >> 16; int tries = 0;
+			for (long j = head[h]; j >= 0 && at[i] + MOST - at[j] < RING && tries < TRIES && longest[i] < MOST; j = before[j], tries++)
+			{
+				const int most = std::min({ MOST, free[i], whole[j] }); int l = 0; while (l < most && bytes[j + l] == bytes[i + l]) l++;
+				if (l > longest[i]) { longest[i] = l; source[i] = (int)(RING_AT + at[j] % RING); }
+			}
+			before[i] = head[h]; head[h] = i;
+		}
+		vector<float> cost(n + 1, 0); vector<int> step(n), kind(n); constexpr float TOKEN = 0.7f;       /* (a token's time, in bytes) */
+		for (long i = n; i--;)
+		{
+			float best = 1e18f; for (int l = 1; l <= std::min(127, free[i]); l++) if (const float c = 1 + l + TOKEN + cost[i + l] - cost[i + 1]; c < best) { best = c; step[i] = l; kind[i] = 0; }
+			for (int l = LEAST; l <= longest[i]; l++) if (const float c = 3 + TOKEN + cost[i + l] - cost[i + 1]; c <= best) { best = c; step[i] = l; kind[i] = 1; }
+			cost[i] = best + cost[i + 1]; if (cost[i] > 1e6f) { const float less = cost[i]; for (long k = i; k <= std::min(n, i + 200); k++) cost[k] -= less; }
+		}
+		const uint32_t begin = (uint32_t)g_out.size(); uint32_t first = begin;
+		auto emit = [&](const vector<uint8_t> &t) { if ((g_out.size() & 0xFFFF) + t.size() + 2 > 0x10000) { g_out.push_back(0x7F); g_out.push_back(1); g_out.resize((g_out.size() + 0xFFFF) & ~(size_t)0xFFFF, 0xFF); } g_out.insert(g_out.end(), t.begin(), t.end()); };
+		for (auto &p : packets)
+		{
+			emit({ 0x7F, 0, (uint8_t)p.need, (uint8_t)(p.need >> 8) }); if (&p == &packets[0]) first = (uint32_t)g_out.size() - 2;
+			for (long i = p.from; i < p.to; i += step[i])
+			{
+				if (i && at[i] != at[i - 1] + 1) emit({ 0x7F, 2 }); else if (i && at[i] % RING == 0) emit({ 0x7F, 2 });
+				if (kind[i]) emit({ (uint8_t)(0x80 | (step[i] - LEAST)), (uint8_t)source[i], (uint8_t)(source[i] >> 8) });
+				else { vector<uint8_t> t = { (uint8_t)(step[i] - 1) }; t.insert(t.end(), bytes.begin() + i, bytes.begin() + i + step[i]); emit(t); }
+			}
+		}
+		emit({ 0x7F, 0, 0, 0 });
+		fprintf(stderr, "  packed: %zu KB to %zu\n", bytes.size() >> 10, (g_out.size() - begin) >> 10);
+		return g_base + first;
+	}
+};
+
 struct records
 {
 	vector<vector<uint8_t>> all;
@@ -77,22 +108,27 @@ struct records
 		while (stay > 255) { /* (a record is a blank and those it stays) */ vector<uint8_t> r = { 255, 0 }; for (int i = 0; i < 8; i++) word(r, 0); r[1] = 0x10; all.push_back(r); stay -= 256; }
 		vector<uint8_t> r = { (uint8_t)stay, (uint8_t)flags }; word(r, sound);
 		for (int i = 0; i < 2; i++) { word(r, p ? p->x[i] : 0); word(r, p ? p->y[i] - 1 : 0); }
-		word(r, palette & 0xFFFF); word(r, palette >> 16); word(r, (int)runs.size());
-		for (const run &c : runs) { word(r, c.video); word(r, c.from & 0xFFFF); word(r, c.from >> 16 | (c.down ? 0x8100 : 0x8000)); word(r, c.bytes); }
+		word(r, (int)palette); word(r, 0); word(r, (int)runs.size());
+		for (const run &c : runs) { word(r, c.video); word(r, (int)c.from); word(r, c.down ? 0x8140 : 0x8040); word(r, c.bytes); }
 		all.push_back(r);
 	}
 	uint32_t write()
 	{
-		constexpr size_t MOST = 0x4000; vector<vector<uint8_t>> parts(1);
-		for (auto &r : all) { if (parts.back().size() + r.size() + 18 > MOST) parts.emplace_back(); parts.back().insert(parts.back().end(), r.begin(), r.end()); }
-		uint32_t next = 0;
-		for (size_t i = parts.size(); i--;)
+		packer pack; if (g_pieces.size() > 0xFFFF) { fprintf(stderr, "a reel of too many pieces\n"); exit(1); }
+		for (size_t i = 0; i < all.size(); i++)
 		{
-			vector<uint8_t> &p = parts[i];
-			if (next) { p.push_back(0); p.push_back(0x40); word(p, 0); for (int k = 0; k < 4; k++) word(p, 0); word(p, next & 0xFFFF); word(p, next >> 16); word(p, 0); }
-			next = place(p);
+			vector<uint8_t> &r = all[i]; const long from = (long)pack.bytes.size(), was = pack.now;
+			auto get = [&](size_t k) { return r[k] | r[k + 1] << 8; }; auto set = [&](size_t k, int v) { r[k] = (uint8_t)v; r[k + 1] = (uint8_t)(v >> 8); };
+			/* the places first, then what has them */
+			struct part { int number; long at; }; vector<part> parts; const int size = (int)r.size(); pack.room(size); const long own = pack.now; pack.now += size;
+			auto give = [&](size_t k) { const int number = get(k); if (!number) return; const int place = pack.room((int)g_pieces[number - 1].size()); parts.push_back({ number, pack.now }); pack.now += (long)g_pieces[number - 1].size(); set(k, place); };
+			give(12); for (int c = 0; c < get(16); c++) give(18 + 8 * c + 2);
+			if (i + 1 < all.size()) { set(14, pack.room((int)all[i + 1].size())); }        /* the next record */
+			const long end = pack.now; pack.now = own; pack.put(r); for (auto &p : parts) { pack.now = p.at; pack.put(g_pieces[p.number - 1]); } pack.now = end;
+			if (end - was >= RING) { fprintf(stderr, "a record of %ld bytes, past the ring\n", end - was); exit(1); }
+			pack.packets.push_back({ from, (long)pack.bytes.size(), end - was });
 		}
-		return next;
+		g_pieces.clear(); return pack.write();
 	}
 };
 
@@ -327,7 +363,7 @@ static vector<int> colours_at(const picture &q, const palettes *pal)
 
 static void encode(records &rec, const scene &s, vector<picture> &pictures)
 {
-	const std::string name = s.reel + " " + std::to_string(s.first); const size_t before = g_out.size();
+	const std::string name = s.reel + " " + std::to_string(s.first);
 	const palettes pal[2] = { share(pictures, { 0, 1 }, 6, 15, (name + " layers").c_str()), share(pictures, { 2 }, 8, 3, (name + " text").c_str()) };
 	video v; plan p; vector<int> colours; const int n = (int)pictures.size(); int changes = 0, slowest = 0, cuts = 0; vector<int> sounds;
 	auto sound_until = [&](int from, int to) { for (int k = from; k <= to && k < n; k++) for (int i = 0; i < pictures[k].head.sound_count; i++) sounds.push_back(pictures[k].head.sounds[i]); };
@@ -384,7 +420,7 @@ static void encode(records &rec, const scene &s, vector<picture> &pictures)
 			break;
 		}
 	}
-	fprintf(stderr, "%s-%d: %d pictures in %d frames, %d blanks at most, %d cuts, %zu KB\n", name.c_str(), s.last, changes, n, slowest, cuts, (g_out.size() - before) >> 10);
+	fprintf(stderr, "%s-%d: %d pictures in %d frames, %d blanks at most, %d cuts, %zu pieces so far\n", name.c_str(), s.last, changes, n, slowest, cuts, g_pieces.size());
 }
 
 int main(int argc, char **argv)

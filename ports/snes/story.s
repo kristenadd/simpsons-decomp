@@ -16,7 +16,8 @@ story:
     jsr street_layers
     jsr clear_slots
     BYTE_A
-    COPY_COLOURS 128, story_sprites, 32 * 7
+    COPY_COLOURS 128, story_colours, 32          ; (those that are always there)
+    COPY_COLOURS 128 + 16, (story_colours + 32 * 8), 32
     COPY_COLOURS 8, story_post_palettes, 16
     lda #$80
     sta $2115                   ; (a column was the last)
@@ -25,6 +26,9 @@ story:
     lda #$17
     sta $212C
     WORD_A
+    lda #.loword(story_colours)
+    ldx #^story_colours
+    jsr palettes_begin
     stz story_at
     lda #$FFFF
     sta start_held
@@ -63,11 +67,24 @@ story:
 @object:
     lda f:story_steps,x
     sta slot_wanted,y
-    beq :+
+    beq @none
     lda f:story_steps + 2,x
     sta slot_wanted_bank,y
-    and #$FF00
+    and #$F000
     sta slot_flip,y
+    lda f:story_steps + 2,x
+    and #$00FF
+    bne :+                      ; (one that the converter made: its place is in story_made)
+    lda slot_wanted,y
+    clc
+    adc #.loword(story_made) - $8000
+    sta slot_wanted,y
+:   lda f:story_steps + 3,x     ; the palette all its sprites have, one more, or 0: their own
+    and #$000F
+    dec a
+    bmi :+
+    asl
+:   sta slot_palette,y
     lda f:story_steps + 4,x
     sta slot_x,y
     lda f:story_steps + 6,x
@@ -77,8 +94,9 @@ story:
     sta slot_depth,y
     lda f:story_steps + 8,x
     sta slot_z,y
-    bra :++
-:   sta slot_depth,y
+    bra :+
+@none:
+    sta slot_depth,y
 :   txa
     clc
     adc #STORY_STEP

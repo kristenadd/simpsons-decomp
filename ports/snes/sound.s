@@ -2,7 +2,17 @@
 ; the rest, the notes, the short tunes and the effects, it is handed while the console waits for the vertical blank
 
 .segment "RODATA"
+.include "sound_places.inc"
+.if LATER
+; the scenes' sets: each its image, and its two indices with their table, which is copied to the console's RAM at its start
+.include "sound_sets.inc"         ; (build.py's)
+sound_by_command = $7E4000
+sound_by_which = sound_by_command + 256
+sound_table   = sound_by_which + 64
+SOUND_SET_BYTES = 320 + 22 * 144        ; (as many rows as a set can have)
+.else
 .include "sound.inc"            ; sound/convert_sound.py's table of the commands: rows of 22 bytes
+.endif
 
 EFFECT_HALF   = 21              ; the bursts a half of its rings takes: 48 bytes each
 MUSIC_HALF    = 42
@@ -10,14 +20,20 @@ EFFECT_FIRST  = 5               ; how many it has before it sounds
 MUSIC_FIRST   = 25
 FADE_FRAMES   = 62
 MUSIC         = 4
+.if STAGE = 2
+SONG_STAGE    = $0082
+SONG_BOSS     = $008D
+.elseif STAGE = 1
 SONG_STAGE    = $0081
 SONG_BOSS     = $008F
+.endif
 SONG_CONTINUE = $00A1
 SONG_OVER     = $0092
 SOUND_SILENCE = $0000
 SOUND_START   = $0054           ; the title card's,
 SOUND_OPENING = $0007           ; and as it goes
 ; where a sound is
+notes_window  = $7E2200         ; the last NOTES_WINDOW bytes of a song
 IDLE          = 0
 RESTART       = 2               ; its ring is to start again,
 FILL          = 4               ; to be filled a little,
@@ -27,6 +43,9 @@ STREAM        = 10
 
 .zeropage
 sound_from:     .res 4
+.if LATER
+sound_bytes:    .res 2
+.endif
 sound_kind:     .res 2
 sound_burst:    .res 2
 .bss
@@ -38,6 +57,21 @@ sound_keep:     .res 2          ; the pieces such a ring may still have before t
 sound_asked:    .res 2
 sound_enough:   .res 2
 sound_sent:     .res 2          ; counts what is handed over
+; a song's notes, which are packed (sound/notes.c)
+notes_flags:    .res 2          ; the flags still to come, with a bit past them
+notes_left:     .res 2          ; what is copied from the window: the bytes to come, and where
+notes_from:     .res 2
+notes_put:      .res 2          ; the window's next place
+notes_made:     .res 2          ; the bytes of the next piece that are there,
+notes_until:    .res 2          ; and how many there are to be
+notes_later:    .res 2          ; not 0: they can wait
+notes_piece:    .res 48
+.ifdef LATE_SONG
+late_left:      .res 2          ; the pieces of the instruments that take others' place: to come,
+late_at:        .res 2
+late_bank:      .res 2
+late_time:      .res 2          ; the frames until they do, + 1; 0 not asked for yet
+.endif
 sound_fade:     .res 2          ; not 0: the music is to fade out
 music_next:     .res 2          ; the song after that, and the frames until then
 music_wait:     .res 2
@@ -63,6 +97,36 @@ st_first:       .res 6
 ; the driver and the instruments, once: into a processor that has just been reset
 sound_boot:
     .a16
+    ; what it gets, to the console's RAM (build.py's IMAGE_TO), where nothing is yet
+    lda #IMAGE_GROUP
+.if LATER
+    clc
+    adc scene_number
+.endif
+    jsr unpack_group
+    lda #.loword(SOUND_IMAGE)
+    sta sound_from
+    lda #^SOUND_IMAGE
+    sta sound_from + 2
+.if LATER
+    ; the scene's
+    lda scene_number
+    asl
+    tax
+    asl
+    tay
+    lda f:sound_image_bytes,x
+    sta sound_bytes
+    lda f:sound_sets,x
+    pha
+    tyx
+    plx
+    phb
+    ldy #.loword(sound_by_command)
+    lda #SOUND_SET_BYTES - 1
+    mvn #^sound_sets, #^sound_by_command
+    plb
+.endif
     BYTE_A
     ldx #$BBAA
 :   cpx $2140
@@ -75,6 +139,20 @@ sound_boot:
     sta $2140
 :   cmp $2140
     bne :-
+.if LATER
+    ldy #$0000
+@byte:
+    lda [sound_from],y
+    sta $2141
+    tya
+    sta $2140
+:   cmp $2140
+    bne :-
+    iny
+    cpy #SOUND_DRIVER_BYTES
+    bne @byte
+    tyx
+.else
     ldx #$0000
 @byte:
     lda f:SOUND_IMAGE,x
@@ -86,6 +164,7 @@ sound_boot:
     inx
     cpx #SOUND_DRIVER_BYTES
     bne @byte
+.endif
     stz $2141
     ldy #SOUND_DRIVER_AT
     sty $2142
@@ -117,6 +196,10 @@ sound_boot:
     stz sound_fade
     stz music_next
     stz music_part
+.ifdef LATE_SONG
+    stz late_left
+    stz late_time
+.endif
     ldx #4
 :   stz st_state,x
     stz st_left,x
@@ -129,17 +212,35 @@ sound_boot:
     lda #$0000
     jsr sound_command
     ; the instruments: all at once
-    lda #.loword(SOUND_IMAGE)
-    sta sound_from
-    lda #.loword(^SOUND_IMAGE)
-    sta sound_from + 2
     stz sound_kind
+.if LATER
+    lda sound_bytes
+    sec
+    sbc #SOUND_DRIVER_BYTES
+    sta f:$004204
+    BYTE_A
+    lda #48
+    sta f:$004206
+    WORD_A
+    nop                         ; (the division takes 16 cycles)
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    lda f:$004214
+    beq @no_songs               ; (a scene without a song: it has no instruments)
+.else
     lda #(SOUND_IMAGE_BYTES - SOUND_DRIVER_BYTES) / 48
+.endif
     sta st_left
     ldy #SOUND_DRIVER_BYTES
 :   jsr sound_piece
     dec st_left
     bne :-
+@no_songs:
     rts
 
 ; 48 bytes from [sound_from],Y on, as sound_kind says (bits 5-7)
@@ -192,9 +293,89 @@ sound_command:
     WORD_A
     rts
 
+; the sound's processor to its own loader again, without a sound: another stage's program begins with sound_boot
+sound_leave:
+    .a16
+    BYTE_A
+    lda #$07
+    sta $2141
+    lda sound_number
+    and #$1F
+    ora #$20
+    sta $2140
+    WORD_A
+    rts
+
 ; some packets of what sounds, to the ring that is next; it takes a millisecond at most
 sound_pump:
     .a16
+.ifdef LATE_SONG
+    lda late_left
+    bne :+
+@rings:
+    jmp ring_pump
+:   lda late_time
+    cmp #$0001
+    bne @rings
+    lda sound_sent
+    pha
+    jsr ring_pump
+    pla
+    cmp sound_sent
+    beq late_piece              ; (the rings need nothing)
+    rts
+; a piece of the instruments that come while a song plays
+late_piece:
+    lda late_left
+    cmp #LATE_PIECES
+    bne :+
+    ldy #LATE_TABLES_AT
+    bra @place
+:   cmp #LATE_PIECES - 11
+    bne :+
+    ldy #LATE_SAMPLES_AT
+@place:
+    lda #$0000
+    jsr sound_command
+:   lda late_bank
+    sta sound_from + 2
+    stz sound_from
+    stz sound_kind
+    ldy late_at
+    jsr sound_piece
+    cpy #$FFF0
+    bne :+
+    ldy #$0000
+    inc late_bank
+:   sty late_at
+    inc sound_sent
+    dec late_left
+    rts
+; the scene's last song is about to begin: all that is still to come, at once
+late_rest:
+    lda late_left
+    bne :+
+    lda late_time
+    bne @done
+    jsr late_begin
+:   jsr late_piece
+    lda late_left
+    bne :-
+@done:
+    rts
+late_begin:
+    lda #.loword(LATE_SOUND)
+    sta late_at
+    lda #^LATE_SOUND
+    sta late_bank
+    lda #LATE_PIECES
+    sta late_left
+    lda #LATE_WAIT
+    sta late_time
+    rts
+LATE_WAIT = 240
+ring_pump:
+.endif
     lda sound_fade
     beq :+
     stz sound_fade
@@ -297,7 +478,33 @@ sound_pump:
     lda st_left,x
     bne :+
     jmp @ended
-:    lda st_bank,x
+:   cpx #MUSIC
+    bne :+
+    lda st_kind + MUSIC
+    cmp #$0001
+    bne :+
+    lda notes_later             ; (the game's work goes on, and there is a half in hand: when that is done)
+    beq @notes
+    lda sound_hungry
+    bne @notes
+    lda notes_made
+    cmp #48
+    beq @notes
+    jmp @others
+@notes:
+    lda #48                     ; (what notes_ahead has left)
+    jsr notes_unpack
+    stz notes_made
+    lda #$0080
+    sta sound_kind
+    stz sound_from
+    stz sound_from + 2
+    ldy #notes_piece
+    jsr sound_piece
+    ldx #MUSIC
+    inc sound_sent
+    bra @sent
+:   lda st_bank,x
     sta sound_from + 2
     stz sound_from
     lda @kinds,x
@@ -311,6 +518,7 @@ sound_pump:
     inc st_bank,x
 :   tya
     sta st_at,x
+@sent:
     dec st_left,x
     bne :+
     lda st_turn,x               ; from its loop on
@@ -320,6 +528,10 @@ sound_pump:
     sta st_at,x
     lda st_again_bank,x
     sta st_bank,x
+    cpx #MUSIC
+    bne :+
+    lda #$0001
+    sta notes_flags
 :   dec st_half,x
     bne :+
     inc st_sent,x
@@ -354,9 +566,131 @@ sound_pump:
 @halves:
     .word EFFECT_HALF, EFFECT_HALF, MUSIC_HALF
 
+; some more of the song's next piece, in the time a frame leaves: all 48 bytes at once take a sixth of one
+NOTES_STEP = 6
+notes_ahead:
+    .a16
+    .i16
+    lda st_kind + MUSIC
+    cmp #$0001
+    bne :+
+    lda st_left + MUSIC
+    beq :+
+    lda notes_made
+    cmp #48
+    bcs :+
+    adc #NOTES_STEP
+    bra notes_unpack
+:   rts
+
+; the song's next 48 bytes of notes, to notes_piece: until there are A
+.macro NOTES_BYTE
+    lda [sound_from],y
+    iny
+    cpy #$FFF0                  ; (a bank's sounds end there)
+    bne :+
+    ldy #$0000
+    inc sound_from + 2
+:
+.endmacro
+notes_unpack:
+    .a16
+    .i16
+    cmp notes_made
+    bne :+
+    rts
+:   sta notes_until
+    lda st_bank + MUSIC
+    sta sound_from + 2
+    stz sound_from
+    ldy st_at + MUSIC
+@byte:
+    .a16
+    ldx notes_left
+    beq :+
+    jmp @copy
+:    lsr notes_flags
+    bne @flag
+    BYTE_A
+    NOTES_BYTE
+    sta notes_flags
+    WORD_A
+    lda notes_flags
+    and #$00FF
+    ora #$0100
+    lsr
+    sta notes_flags
+@flag:
+    bcc @match
+    BYTE_A
+    NOTES_BYTE
+    bra @put
+@match:
+    BYTE_A
+    NOTES_BYTE
+    sta notes_from
+    NOTES_BYTE
+    sta notes_from + 1
+    WORD_A
+    lda notes_from
+    xba
+    lsr
+    lsr
+    lsr
+    lsr
+    and #$000F
+    clc
+    adc #$0003
+    sta notes_left
+    lda notes_from
+    and #$0FFF
+    eor #$FFFF
+    sec
+    adc notes_put
+    bpl :+
+    clc
+    adc #NOTES_WINDOW
+:   sta notes_from
+@copy:
+    dec notes_left
+    ldx notes_from
+    BYTE_A
+    lda f:notes_window,x
+    inx
+    cpx #NOTES_WINDOW
+    bne :+
+    ldx #$0000
+:   stx notes_from
+@put:
+    ldx notes_put
+    sta f:notes_window,x
+    inx
+    cpx #NOTES_WINDOW
+    bne :+
+    ldx #$0000
+:   stx notes_put
+    ldx notes_made
+    sta notes_piece,x
+    WORD_A
+    inx
+    stx notes_made
+    cpx notes_until
+    beq :+
+    jmp @byte
+:   tya
+    sta st_at + MUSIC
+    lda sound_from + 2
+    sta st_bank + MUSIC
+    rts
+
 ; until the SA-1 has done its job, some of the sound: then, or when there is none to do, the wait that leaves it the ROM
 wait_and_sound:
     .a16
+    inc notes_later
+    jsr @wait
+    stz notes_later
+    rts
+@wait:
     lda sound_sent
     clc
     adc #3
@@ -384,6 +718,19 @@ wait_and_sound:
 @there:
     rts
 
+.if STAGE = 5
+; the sound that goes on and on, at the level A (convert_sound.py's held_volumes)
+HELD_ROAR = 8                   ; the first of the gorge's
+hold_level:
+    .a16
+    asl
+    tax
+    lda f:held_volumes,x
+    tay
+    lda #$0008
+    jmp sound_command
+.endif
+
 ; a sound command of the arcade's: A, its number in the low byte, which of a group's in the high one
 play_sound:
     .a16
@@ -398,11 +745,28 @@ play_sound:
     sta st_state + MUSIC
     rts
 :   and #$00FF
+.if STAGE = 5
+    cmp #$007F
+    beq @held
+    cmp #$007E
+    beq @roar
+.endif
     cmp #$003F
     beq @group
     tax
     lda f:sound_by_command,x
     bra @found_row
+.if STAGE = 5
+    ; the waterfall, which goes on under all: how near it is
+@held:
+    lda sound_asked
+    xba
+    and #$0007
+    jmp hold_level
+@roar:                          ; (the gorge's: gorge.s lets it die away)
+    lda #HELD_ROAR
+    jmp hold_level
+.endif
 @group:
     lda sound_asked
     xba
@@ -439,8 +803,9 @@ play_sound:
     lda f:sound_table + 3,x
     and #$00FF
     cmp st_priority,y
-    bcc @no
-    sta st_priority,y
+    bcs :+
+    rts
+:   sta st_priority,y
     lda #EFFECT_FIRST
     sta st_first,y
     lda #EFFECT_HALF
@@ -451,7 +816,12 @@ play_sound:
     ldy #MUSIC
     dec                         ; 1 notes, 2 samples
     sta st_kind,y
-    lda #$0000
+    lda #$0001
+    sta notes_flags
+    dec a
+    sta notes_left
+    sta notes_put
+    sta notes_made
     sta music_next
     sta sound_fade
     lda #MUSIC_FIRST
@@ -501,10 +871,25 @@ sound_frame:
 :   dex
     dex
     bpl :--
+.ifdef LATE_SONG
+    lda late_time
+    cmp #$0002
+    bcc :+
+    dec late_time
+:
+.endif
     lda music_next
     beq :+
     dec music_wait
     bne :+
+.ifdef LATE_SONG
+    lda music_next
+    and #$00FF
+    cmp #LATE_SONG
+    bne @other
+    jsr late_rest
+@other:
+.endif
     lda music_next
     jsr play_sound
 :   rts
@@ -523,11 +908,53 @@ street_sound:
     iny
     bra :-
 :   stz sound_count
+.if LATER
+.if STAGE = 5
+    ldx #$0000
+    lda stage_part              ; (the others count how far the waterfall is)
+    cmp #$0009
+    bcc :+
+    inx
+    inx
+:
+.elseif STAGE = 7
+    lda stage_part              ; (0, 1, 0 again, 2, 3: the parts from the third on)
+    cmp #$0002
+    bcc :+
+    dec a
+    cmp #$0001
+    bne :+
+    dec a
+:   asl
+    tax
+.elseif STAGE = 8
+    lda stage_part              ; (nothing until the third; the fifth fades the fourth's out)
+    asl
+    tax
+    lda f:part_songs,x
+    bpl :+
+    ldx #$0000
+    bra @song
+:   tax
+.else
+    lda stage_part
+    and #$0003
+    asl
+    tax
+.endif
+    lda SC_SONGS,x
+    tax
+.if STAGE = 8
+@song:
+.endif
+.else
     ldx #SONG_STAGE
     lda stage_part
     beq :+
     ldx #SONG_BOSS
-:   lda stage_phase
+:
+.endif
+    lda stage_phase
     cmp #PHASE_PLAY
     bne :+
     lda seat_state
@@ -539,10 +966,20 @@ street_sound:
     beq @same
     lda music_part
     stx music_part
+.if LATER
+    cpx #$0000                  ; (none yet)
+    beq @same
+    cmp #SONG_CONTINUE
+    beq @now
+    txa
+    bit #SONG_FADES
+    beq @now
+.else
     cmp #SONG_STAGE
     bne @now
     cpx #SONG_BOSS
     bne @now
+.endif
     stx music_next              ; the boss's comes when the street's has faded out
     lda #FADE_FRAMES
     sta music_wait
@@ -550,6 +987,22 @@ street_sound:
     bra @same
 @now:
     txa
+.ifdef LATE_SONG
+    cmp #LATE_DURING
+    bne :+
+    ldx late_time
+    bne :+
+    pha
+    jsr late_begin
+    pla
+:
+.endif
     jsr play_sound
 @same:
     jmp sound_frame
+
+.if STAGE = 8
+.rodata
+part_songs: .word $FFFF, $FFFF, 0, 2, 4, 4, 6, 6, 6, 6
+.code
+.endif

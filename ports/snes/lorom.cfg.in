@@ -1,4 +1,4 @@
-# LoROM, with an SA-1: the program in bank 0, the converted data from bank 1 (build.py writes its banks here)
+# LoROM, with an SA-1: the program in bank 0; the translated code where build.py puts it, and what is packed, each in a file of its own
 MEMORY {
     ZP:     start = $0000, size = $0100, type = rw;
     WRAM:   start = $0200, size = $1B00, type = rw;
@@ -18,11 +18,7 @@ SEGMENTS {
     RODATA:   load = ROM0, type = ro;
     HEADER:   load = HEAD, type = ro;
 @SEGMENTS@
-    ENEMIES: load = CODE1, type = ro;
 @FIXED@
 @WINDOW@
-    PLAYERS: load = CODE4, type = ro;
-    SCENERY: load = CODE5, type = ro;
-    STAGE: load = CODE6, type = ro;
     ANIMATIONS: load = STEPS, type = ro;
 }

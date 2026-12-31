@@ -6,7 +6,6 @@
 SELECT_SECONDS = 9              ; what the bar counts from, less one (the arcade's 10)
 SELECT_PALETTE = 5              ; the sprites' palette of the faces (the bars' have the street's own)
 SELECT_WAITS   = 68             ; the frames after the last pick
-NOBODY         = 4
 CHOOSES        = 6              ; seat_state while one chooses (status_bar)
 MOVE_SOUND     = $0139
 VOICES         = $183F          ; and the character in the high byte
@@ -39,6 +38,8 @@ select_screen:
     sta PICK
     sta PICK + 2
     jsr screen_off
+    lda #START_GROUP + 1        ; what this screen and the story have
+    jsr unpack_group
     BYTE_A
     COPY_TO_VIDEO 0, select_b_tiles, SELECT_B_BYTES
     COPY_TO_VIDEO $2000, select_a_tiles, SELECT_A_BYTES
@@ -50,6 +51,9 @@ select_screen:
     stz camera_x
     stz camera_y
     jsr clear_slots
+    lda #.loword(street_colours)
+    ldx #^street_colours
+    jsr palettes_begin
     ldx #64 * 4 - 2
 :   lda f:hud_start,x
     sta hud_map,x

@@ -6,8 +6,8 @@
 ; the 053248's own code, translated (fight.s). What is written here in place of the arcade's routines: the scroll, the
 ; sprite list, the status bars and the scenes' order.
 ;
-; The cartridge has 8 MB, of which C0-FF show four at a time: C0-DF and F0-FF stay as they are, E0-EF have
-; the attract mode's screens or what the players' choice needs (reel_banks, stage_banks).
+; The cartridge has 8 MB, and a program like this for each stage (BLOCKS_CD). Stage 1's has the attract mode, the select
+; screen and the story too, and is there when the console goes on; the players go from one to the next with 'leave'.
 ;
 ; The arcade shows 304 pixels across and this 256: the camera keeps the players nearer to each other.
 ;
@@ -16,7 +16,9 @@
 ;
 ; The sprites' 512 tiles are 32 blocks of 4 cells of 16 x 16, the first two the faces of the status bars. An object keeps
 ; the blocks its frame needs, wherever they are; a new frame's are copied in the vertical blank that first shows it, as
-; many as fit in one, the rest wait.
+; many as fit in one, the rest wait. The SA-1 has brought its cells together in RAM (GATHERED) while this CPU draws.
+;
+; The stages from the third on have several scenes and are told what each is: scenes.s.
 ;
 ; The layers: the first is the arcade's B, in front; the second its A; the third, of 4 colours, the status bars. What hangs
 ; over the street at its end, too large for sprites (the boss's lights, the balloon), is in a map of its own that the
@@ -29,21 +31,41 @@
 LAYER_B_MAP   = $6000       ; video RAM, in words: the tiles of B, in front, are at 0000, A's at 2000 (convert.py's
 LAYER_A_MAP   = $6800       ; LAYER_TILES)
 SPRITE_TILES  = $4000
+PICTURES = STAGE = 5 || STAGE = 6 || STAGE = 7 || STAGE = 8       ; (their ends are gorge.s's; stage 8's, power.s's)
+LATER = STAGE > 2               ; (what they have in place of these is a scene's record, scenes.s)
+.if LATER
+HANGING_SLOT  = 0
+.elseif STAGE = 2
+SCENE_COLUMNS = 272
+CAMERA_LAST   = 1903            ; the arcade's 1871 and the 32 that this screen is narrower on its left
+HANGING_SLOT  = 0
+.else
 SCENE_COLUMNS = 224
+CAMERA_LAST   = 1391        ; the camera's last x: the arcade's 1359 and the 32 that this screen is narrower on its left
+.endif
 SCREEN_AHEAD  = 33          ; the columns past the camera's own that have to be there
 HANG_MAP      = $7000       ; what hangs over the street, a map of 32 x 32,
 HUD_MAP       = $7400       ; the status bars', the same,
 HUD_TILES     = $7000       ; and their tiles, from the 256th on (7800)
 HANG_TILES    = 16 * HANGING_SLOT
 WALL_TOP      = 96          ; the first layer has nothing above it on the street's last screen
-CAMERA_LAST   = 1391        ; the camera's last x: the arcade's 1359 and the 32 that this screen is narrower on its left
 CAMERA_LOW    = 31          ; and its lowest y, the arcade's
 SIDE          = 16          ; how near to the screen's sides a player may go
 ; what is drawn: every object of the arcade's lists (fight.s's OBJECTS)
 SLOTS         = 33
 FACES         = 2           ; the blocks the status bars' faces have
-SLOT_BLOCKS   = 12          ; the most blocks an object's frame takes
+SHADOWS       = 1           ; and the shadows after them,
+SHADOW_KINDS  = 3
+SLOT_BLOCKS   = 16          ; the most blocks an object's frame takes (Krusty's helicopter: 63 cells)
+; from a slot (twice its number, in A) to the place of its blocks' tiles
+.macro SLOT_PLACE
+    asl
+    asl
+    asl
+    asl
+.endmacro
 BLOCKS        = 32          ; of the sprites' tiles, 4 cells each
+POSE_BLOCKS = 4                 ; as many as the time for the map of stage 2's boss takes (park.s)
 BLOCKS_A_FRAME = 8          ; how many the vertical blank has the time to copy,
 BLOCKS_WITH_COLUMN = 5      ; and with a column of the street
 HUD_Y         = 4           ; the status bars' first line
@@ -54,6 +76,25 @@ SHUTTER_BOTTOM = 136        ; where the fire station's shutter ends on the stree
 ; what the SA-1 is asked for
 JOB_FRAME     = 1
 JOB_START     = 2
+JOB_GATHER    = 3
+JOB_REEL      = 4
+JOB_UNPACK    = 5
+; The cartridge's blocks of a megabyte (pool.py): a stage's program is the first 32 KB of its own, which is at 00-1F and again at
+; C0-CF; the blocks 1 to 3 are at 20-3F and 80-BF for all of them, and 4 to 6 at D0-FF. 2220 and 2222 say so: 80 and a block
+; changes what is at 00-1F too
+; and the stage's block, its number less one. Whoever has one of 4 to 6 sees the last in that one's other place (pool.py's seen)
+.define BLOCKS_CD(stage) ($0080 | (stage) - 1 | $0400 + $0300 * ((stage) = 5))
+.define BLOCKS_EF(stage) ($0605 + $0002 * ((stage) = 6) + $0100 * ((stage) = 7))    ; (stage 8's own block is the last)
+; what the players take along from one stage's program to the next, in the console's RAM, and in the SA-1's for start_fight:
+CARRY         = $7FFF00         ; words by seat: the character, or NOBODY,
+CARRY_LIVES   = 4               ; its lives,
+CARRY_VITALITY = 8
+CARRY_POINTS  = 12              ; BCD
+CARRY_CREDITS = 16              ; and the credits left
+CARRY_BYTES   = 18
+CARRIED       = $3770           ; (not 0: there is something)
+FULL_VITALITY = $28
+NOBODY        = 4               ; an empty seat's character
 TITLE_SOUND   = 162         ; the title card's frame with its second sound
 
 .zeropage
@@ -85,13 +126,27 @@ oam_last:       .res 2      ; the end of the last frame's sprites
 draw_x:         .res 2
 draw_y:         .res 2
 tile_base:      .res 2
+draw_attributes: .res 2
+; sprites.s's
+draw_count:     .res 2          ; the frames drawn, for slot_used
+frame_palettes: .res 2
+remap:          .res 6          ; the palettes a frame's cells have by their number in it, when they are more than one
+remap_from:     .res 2
+draw_corner:    .res 2          ; the frame's left and top on the screen, as oam has them
+draw_wide:      .res 2          ; from its left to its last cell's
 cells_left:     .res 2
 block_at:       .res 2
 late_end:       .res 2      ; where the blocks that come a frame later begin (slot_tiles), or FFFF
 late_from:      .res 2      ; the queue's entries of those
+layers_shown:   .res 1      ; what the console shows (212C), and a byte of nothing
+                .res 1
+gathers:        .res 2      ; the bytes of GATHERS in use: the new frames' cells to gather
+gather_to:      .res 2      ; where the next frame's go, in 'gathered'
+gather_bank:    .res 2      ; the SA-1's 'gathered', or this CPU's
+gathering:      .res 2      ; the SA-1 is at it
 text_at:        .res 2
+camera_x_low:   .res 2      ; (and its x: stage 5)
 camera_y_low:   .res 2      ; the camera's y in 256ths, in the closing scene
-palette_next:   .res 2      ; the next of palette_changes
 palette_job:    .res 2      ; the colours the NMI copies: their place in this bank, or 0,
 palette_to:     .res 2      ; and the first of the 256
 hang_loaded:    .res 2      ; which of the two is in the video RAM, or on its way: 1 the lights, 2 the balloon
@@ -124,6 +179,14 @@ slot_frame:     .res 2 * SLOTS      ; the frame its cells in the video RAM are o
 slot_frame_bank: .res 2 * SLOTS
 slot_blocks:    .res 2 * SLOTS      ; how many blocks it has,
 slot_tiles:     .res 2 * SLOT_BLOCKS * SLOTS ; and their first tiles
+; a frame of more blocks than one vertical blank copies: its first come while the object still shows the one
+; before; the rest take that one's place in the vertical blank that shows it
+half_tiles:     .res 2 * BLOCKS_A_FRAME     ; the first tiles of those that came (as if after slot_tiles)
+half_slot:      .res 2      ; whose it is, FFFF none,
+half_frame:     .res 4      ; the frame, its bank,
+half_came:      .res 2      ; how many blocks came, how many are still to come
+half_left:      .res 2
+half_source:    .res 4      ; and from where
 slot_order:     .res 2 * SLOTS      ; the objects, the nearest to the screen first
 free_blocks:    .res 2 * BLOCKS     ; the first tiles of those free
 ; what the NMI copies: the video RAM's place, the cartridge's (address, bank), bytes
@@ -132,7 +195,38 @@ hud_map:        .res 64 * 6         ; the status bars' rows of the map
 hang_table:     .res 16             ; the HDMA's: how the first layer scrolls, down the screen,
 hang_maps:      .res 8              ; and its map
 over_table:     .res 22             ; the HDMA's: palette 3's first two colours, the credits' and below them GAME OVER's
+near_top:       .res 2              ; the objects that reach up to the status bars, * 2: their sprites, from and to
+near_at:        .res 2
+near_end:       .res 2
+near_from:      .res 2 * SLOTS
+near_to:        .res 2 * SLOTS
 wait_code:      .res 16             ; wait_for_sa1, here so that it leaves the cartridge's ROM to the SA-1
+
+; The sprites' cells are in the cartridge once each, whatever frames they are in: a frame has their numbers (convert.py's
+; Cells), and those of the frames that change are brought together in RAM, as the video RAM has them, for the NMI
+GATHERED = $40C000              ; in the cartridge's RAM, where the arcade's fixed program has no table (play.c looks for it), by
+GATHERED_HERE = $7EC000         ; the SA-1; or in the console's. The frames one after the other, round and round: a large one's
+GATHERED_BYTES = 512 * 24       ; blocks that come late are never written over by the next frame's
+GATHERS = $3710                 ; in the SA-1's RAM, the frames: their numbers' place, bank, how many, and where the cells go
+GATHER_BYTES = $3706            ; the bytes of those
+
+; what unpack_gathers has in the direct page, at UNPACK_PAGE for both CPUs (cells.py's PAGE is the unpacker's own: 90-97)
+UNPACK_PAGE = $3700
+GATHER_FROM = $98               ; the frame's next run of numbers
+GATHER_LEFT = $9C               ; its cells still to come
+GATHER_TO = $9E
+GATHER_NEXT = $A0
+GATHER_NUMBER = $A2             ; the next cell, and how many of its run
+GATHER_RUN = $A4
+; from a cell's place in its block to the next's. (Unnamed labels: a named one would end the reach of a routine's own)
+.macro NEXT_CELL
+    clc
+    adc #$0040
+    bit #$0100
+    beq :+
+    adc #$0100
+:
+.endmacro
 
 ; what the two CPUs hand each other, in the cartridge's RAM. The console has it at 6000, the SA-1 at 40:0000: its code
 ; (fight.s) writes slot_x - ON_SA1
@@ -144,6 +238,10 @@ slot_z:         .res 2 * SLOTS      ; above the floor
 slot_flip:      .res 2 * SLOTS      ; the sprite's flip, 4000 when facing left, and its priority over the layers
 slot_wanted:    .res 2 * SLOTS      ; the frame the arcade's code shows, 0 none, and its bank
 slot_wanted_bank: .res 2 * SLOTS
+slot_shadow:    .res 2 * SLOTS      ; its shadow's kind, from 1, when it is in the air; the line of the floor under it;
+slot_floor:     .res 2 * SLOTS
+slot_shadow_flip: .res 2 * SLOTS    ; and its priority
+slot_palette:   .res 2 * SLOTS      ; the arcade's palette all its sprites have, twice, or FFFF: their own
 slot_depth:     .res 2 * SLOTS      ; how near it is, 0 not on the screen
 sa1_pads:       .res 4              ; this frame's pads and camera
 sa1_camera_x:   .res 2
@@ -275,10 +373,9 @@ fast:
     BYTE_A
     lda #$20
     sta $2200                   ; it waits
-    ; the cartridge's first 4 MB are at 00-3F and 80-BF whatever these say; C0-EF: the next 3, the reels, F0-FF: the 4th
-    ldx #$0504
+    ldx #BLOCKS_CD(STAGE)
     stx $2220
-    ldx #$0306
+    ldx #BLOCKS_EF(STAGE)
     stx $2222
     stz $2224
     lda #$80
@@ -309,12 +406,32 @@ fast:
     WIDE
     cli
     jsr sound_boot
+    lda #$0000
+    jsr unpack_group
 .ifdef DEMO
     inc demo_on
     jsr demo_begin
 .endif
 again:
-.ifdef PICKED
+.if STAGE >= 2
+    jsr players_in              ; the players come from the stage before
+.elseif .defined(START_AT)
+    ; build.py --stage=N: that stage at once, with new players
+    ldx #CARRY_BYTES - 2
+:   lda f:new_players,x
+    sta f:CARRY,x
+    dex
+    dex
+    bpl :-
+    ldx #BLOCKS_EF(START_AT)
+    lda #BLOCKS_CD(START_AT)
+    jmp leave
+new_players:
+.ifndef START_LIVES
+START_LIVES = LIVES
+.endif
+    .word PICKED / 10, PICKED .MOD 10, START_LIVES, START_LIVES, FULL_VITALITY, FULL_VITALITY, 0, 0, CREDITS
+.elseif .defined(PICKED)
     lda #PICKED / 10            ; build.py --picked=AB: straight to the stage with these two
     sta PICK
     lda #PICKED .MOD 10
@@ -326,40 +443,189 @@ again:
     lda #$0001                  ; (the select screen, with the first pad's start)
     sta start_pressed
 .endif
-    jsr stage_banks
     jsr select_screen
-    jsr stage_banks             ; (its reel is before E0)
     jsr story
 .endif
-    jsr stage_banks
+.if LATER
+    stz scene_number
+    jsr scene_begin
+    lda #START_GROUP            ; what all its scenes have, while the title card shows
+    sta UNPACK_GROUP
+    lda #JOB_UNPACK
+    sta SA1_JOB
+    jsr title_card
+    jsr start_scene
+.else
     lda #JOB_START
     sta SA1_JOB                 ; the stage from its beginning, while the title card shows
     jsr title_card
     jsr wait_code               ; (start_fight)
     jsr begin_street
+.endif
 street_loop:
     jsr street_frame
     lda stage_phase
+.if STAGE = 8
+    cmp #PHASE_DONE
+.elseif PICTURES
+    cmp #PHASE_ENDING + 2       ; (its end's pictures come after the closing scene)
+.else
     cmp #PHASE_ENDING + 1
+.endif
     bcc street_loop
+.if LATER
+    cmp #$00FF
+    beq :+
+    inc scene_number
+    lda scene_number
+    cmp #SCENES
+    beq :+
+    ; the next scene, with what the players have
+    jsr players_out
+    jsr players_in
+    jsr screen_off
+    jsr sound_leave
+    jsr scene_begin
+    jsr sound_boot
+    stz music_part
+    jsr start_scene
+    bra street_loop
+:
+.endif
+    lda stage_phase
+    cmp #$00FF
+    beq @over
+.ifdef NEXT_STAGE
+    jsr players_out             ; on to the next stage
+    ldx #BLOCKS_EF(STAGE + 1)
+    lda #BLOCKS_CD(STAGE + 1)
+    jmp leave
+.endif
+.if STAGE = 8
+    jsr staff_roll              ; the whole game is done, and the attract mode follows
+    bra @away
+.endif
+@over:                          ; (or the last there is, done)
     jsr last_words
+@away:
+.if STAGE = 1
     jmp again
+.else
+    ldx #BLOCKS_EF(1)
+    lda #BLOCKS_CD(1)
+    jmp leave
+.endif
 
-; E0-EF: the attract mode's screens, or what the players' choice needs
-reel_banks:
+.if LATER
+; the scene scene_number, from its beginning
+start_scene:
     .a16
-    lda #$0306
-    bra :+
-stage_banks:
-    lda #$0307
-:   sta $2222
+    jsr screen_dark
+    lda scene_number
+    clc
+    adc #START_GROUP + 1
+    jsr unpack_group
+    lda #JOB_START
+    sta SA1_JOB
+    jsr wait_code               ; (start_fight)
+.if STAGE = 8
+    lda scene_number
+    bne :+
+    jmp yard_begin
+:
+.endif
+    jmp begin_street
+.endif
+
+; the players as they are, to CARRY: each seat's character, its lives, vitality and points
+players_out:
+    .a16
+    ldx #$0002
+@seat:
+    lda seat_who,x
+    ldy seat_state,x
+    beq :+
+    lda #NOBODY
+:   sta f:CARRY,x
+    lda seat_lives,x
+    sta f:CARRY + CARRY_LIVES,x
+    lda seat_kept,x
+    bne :+
+    lda #FULL_VITALITY
+:   sta f:CARRY + CARRY_VITALITY,x
+    lda seat_points,x
+    sta f:CARRY + CARRY_POINTS,x
+    dex
+    dex
+    bpl @seat
+    lda seat_credits
+    sta f:CARRY + CARRY_CREDITS
     rts
+
+.if STAGE >= 2
+; and from there to the SA-1
+players_in:
+    .a16
+    lda #$0001
+    sta CARRIED
+    ldx #CARRY_BYTES - 2
+:   lda f:CARRY,x
+    sta CARRIED + 2,x
+    dex
+    dex
+    bpl :-
+    lda CARRIED + 2
+    sta PICK
+    lda CARRIED + 4
+    sta PICK + 2
+    rts
+.endif
+
+; to another stage's program, which begins as if the console had been switched on: A 2220's word, X 2222's
+leave:
+    .a16
+    pha
+    phx
+    sei
+    BYTE_A
+    stz $4200
+    lda #$80
+    sta $2100
+    stz $420C
+    WORD_A
+    jsr wait_code               ; (the SA-1 has done what it was asked)
+    BYTE_A
+    lda #$20
+    sta $2200                   ; and waits
+    WORD_A
+    jsr sound_leave
+    ldx #LEAVE_CODE_BYTES - 2
+:   lda f:leave_code,x
+    sta oam,x
+    dex
+    dex
+    bpl :-
+    plx
+    pla
+    jmp oam
+leave_code:
+    sta $2220
+    stx $2222
+    jmp ($FFFC)
+    nop
+LEAVE_CODE_BYTES = * - leave_code
 
 street_frame:
     .a16
     jsr read_pads
+.if STAGE = 6
+    jsr bob_out
+.endif
     jsr move_camera
     jsr ask_column
+.if STAGE = 4 || STAGE = 7
+    jsr ask_furniture
+.endif
     ; the arcade's frame, on the SA-1
     lda pads
     sta sa1_pads
@@ -372,12 +638,29 @@ street_frame:
     lda #JOB_FRAME
     sta SA1_JOB
     jsr wait_and_sound
+.if STAGE = 6
+    jsr bob_in
+.endif
+.if PICTURES
+    jsr ask_gorge
+.endif
     jsr choose_cells
     jsr ask_faces
-    jsr ask_palette
+.if LATER
+    jsr ask_row
+    jsr ask_bolt
+    jsr ask_late
+.else
+.if STAGE = 2
+    jsr ask_ending
+    jsr ask_boss
+    jsr night
+.else
     jsr ask_hanging
     jsr ask_shutter
     jsr light
+.endif
+.endif
     jsr status_bars
     jsr draw_objects
     jsr street_sound            ; and on to end_frame
@@ -385,6 +668,11 @@ street_frame:
 ; the frame is done: it is shown in the next vertical blank
 end_frame:
     .a16
+    lda gathering
+    beq :+
+    jsr wait_code
+    stz gathering
+:
 .ifdef METER
     BYTE_A
     lda #$05
@@ -394,7 +682,8 @@ end_frame:
     lda #$0001
     sta frame_ready
     bra frame_wait
-:   jsr sound_pump              ; the sound, while it waits
+:   jsr notes_ahead             ; the sound, while it waits
+    jsr sound_pump
 frame_wait:                     ; (play.c: the frame's work ends here)
     lda frame_ready
     bne :-
@@ -433,6 +722,16 @@ frame_wait:                     ; (play.c: the frame's work ends here)
     stx $4300
 .endmacro
 
+; the screen dark, without a vertical blank's work, and no HDMA
+screen_dark:
+    BYTE_A
+    stz $4200
+    lda #$80
+    sta $2100
+    stz $420C
+    WORD_A
+    rts
+
 ; the screen off, no sprites, nothing hanging, the bars' rows empty
 screen_off:
     BYTE_A
@@ -448,9 +747,19 @@ screen_off:
     ldx #$1801
     stx $4300
     COPY_TO_VIDEO HUD_TILES + 8 * 256, hud_tiles, HUD_TILES_BYTES
+.if LATER
+    jsr scene_colours
+.else
     COPY_COLOURS 0, palettes, 512
+.endif
     COPY_COLOURS 0, hud_palettes, 32
     WORD_A
+.if LATER
+    lda #$FFFF
+    sta row_job
+    stz bolt_shown
+    stz back_white
+.endif
     stz queued
     stz late_from
     stz cells_turn
@@ -470,6 +779,7 @@ screen_off:
     sta shutter_job
     sta column_job
     sta late_end
+    sta half_slot
     ldx #64 * 6 - 2
     lda #HUD_BLANK
 :   sta hud_map,x
@@ -488,7 +798,7 @@ screen_off:
     ldx #$0000
 :   txa
     clc
-    adc #2 * FACES
+    adc #2 * (FACES + SHADOWS)
     lsr
     and #$001E                  ; two blocks a row of 16 tiles, and the row after
     asl
@@ -497,6 +807,7 @@ screen_off:
     asl
     sta work
     txa
+    eor #2 * (FACES + SHADOWS)
     and #$0002
     asl
     asl
@@ -504,9 +815,9 @@ screen_off:
     sta free_blocks,x
     inx
     inx
-    cpx #2 * (BLOCKS - FACES)
+    cpx #2 * (BLOCKS - FACES - SHADOWS)
     bne :-
-    lda #BLOCKS - FACES
+    lda #BLOCKS - FACES - SHADOWS
     sta free_count
     ldx #2 * SLOTS - 2
 :   txa
@@ -556,21 +867,47 @@ write_text:
 title_card:
     .a16
     jsr screen_off
+.if STAGE = 4 || STAGE = 7
+    lda #$FFFF
+    sta patch_job               ; (nothing for the vertical blank yet)
+.endif
+.if STAGE = 8
+    jsr gorge_begin             ; (the front layer's map)
+.endif
     BYTE_A
     COPY_TO_VIDEO 0, title_tiles, title_tiles_size
     COPY_TO_VIDEO LAYER_B_MAP, title_map, 2048
-    COPY_COLOURS 16, title_palettes, 96
-    COPY_COLOURS 128 + 16 * TITLE_SPRITES_AT, title_sprites_palette, 32
+    COPY_COLOURS 16, title_palettes, TITLE_PALETTES_BYTES
     WORD_A
+    lda #.loword(title_colours)
+    ldx #^title_colours
+    jsr palettes_begin
     stz camera_x
     stz camera_y
+.if STAGE = 2
+    stz ending_shown
+.endif
+.if LATER
+    ldx #TEXT_TITLE_0
+    jsr write_text
+    ldx #TEXT_TITLE_1
+    jsr write_text
+.if TITLES > 2
+    ldx #TEXT_TITLE_2
+    jsr write_text
+.endif
+.else
     ldx #TEXT_STAGE
     jsr write_text
     ldx #TEXT_PLACE
     jsr write_text
+.endif
     BYTE_A
     lda #$15
     sta $212C                   ; (the second layer: none)
+.if STAGE >= 2
+    sta layers_shown
+.endif
     WORD_A
     jsr clear_slots
     stz title_at
@@ -610,6 +947,8 @@ title_card:
     lda f:title_steps + 2,x
     and #$FF00                  ; (its place between the layers)
     sta slot_flip,y
+    lda #$FFFF
+    sta slot_palette,y          ; (each frame: the SA-1 begins the stage meanwhile, and clears it)
     txa
     clc
     adc #$0008
@@ -640,17 +979,37 @@ clear_slots:
 :   stz slot_wanted,x
     stz slot_depth,x
     stz slot_z,x
+    lda #$FFFF
+    sta slot_palette,x
     dex
     dex
     bpl :-
+.if STAGE = 2
+    stz boss_pose
+.endif
     rts
 
 ; the street as the camera first sees it
 begin_street:
     .a16
     jsr screen_off
+.if STAGE = 8
+    BYTE_A
+    lda #$20                    ; (the yard's layers have their tiles together)
+    sta $210B
+    WORD_A
+.endif
     jsr street_layers
-    stz palette_next
+.if STAGE = 2
+    jsr park_begin
+.endif
+.if LATER
+    jsr scene_street
+.else
+    lda #.loword(street_colours)
+    ldx #^street_colours
+    jsr palettes_begin
+.endif
     ; the status bars as they are at first
     ldx #64 * 4 - 2
 :   lda f:hud_start,x
@@ -667,6 +1026,9 @@ begin_street:
 :   BYTE_A
     lda #$17
     sta $212C
+.if STAGE >= 2
+    sta layers_shown
+.endif
     WORD_A
     jmp screen_on
 
@@ -678,16 +1040,33 @@ street_layers:
     sta column_job
     jsr copy_column
     inc next_column
+.if LATER
+    lda SC_START
+    lsr
+    lsr
+    lsr
+    clc
+    adc #SCREEN_AHEAD + 1
+    cmp next_column
+.else
     lda next_column
     cmp #START_CAMERA / 8 + SCREEN_AHEAD + 1
+.endif
     bne :-
     lda #$FFFF
     sta column_job
     ; the layers' empty parts of the title's map are written over by the columns that come
+.if LATER
+    lda SC_START
+    sta camera_x
+    lda SC_HEIGHT
+    sta camera_y
+.else
     lda #START_CAMERA
     sta camera_x
     lda #START_HEIGHT
     sta camera_y
+.endif
     stz camera_y_low
     rts
 
@@ -703,6 +1082,9 @@ last_words:
     BYTE_A
     lda #$04
     sta $212C
+.if STAGE >= 2
+    sta layers_shown
+.endif
     WORD_A
     jsr screen_on
     lda #420
@@ -910,6 +1292,86 @@ move_camera:                    ; (a player's slot: 4 times its character)
     lda stage_phase
     cmp #PHASE_PLAY
     beq @plays
+.if STAGE = 8
+    ; wherever the actors have it go, both ways: the opening, the robot's coming, the closing scene
+    cmp #PHASE_ENDING + 2
+    bcs :+
+    lda camera_push_x
+    clc
+    adc camera_x_low
+    sta camera_x_low
+    xba
+    and #$00FF
+    cmp #$0080
+    bcc :++
+    ora #$FF00
+    bra :++
+:   rts
+:   clc
+    adc camera_x
+    cmp #32
+    bcs :+
+    lda #32
+:   cmp SC_LAST
+    bcc :+
+    lda SC_LAST
+:   sta camera_x
+    lda camera_x_low
+    and #$00FF
+    sta camera_x_low
+    ; up the screen is less, and no less than the street's top
+    lda camera_y_low
+    sec
+    sbc camera_push
+    bpl :+
+    lda #$0000
+:   sta camera_y_low
+    xba
+    and #$00FF
+    cmp scene_low
+    bcc :+
+    lda scene_low
+:   sta camera_y
+    rts
+.elseif STAGE = 5 || STAGE = 7
+    cmp #PHASE_ENDING
+    bne :+
+    ; to the river and the waterfall behind it; to the helicopter
+    lda camera_push_x
+    clc
+    adc camera_x_low
+    sta camera_x_low
+    xba
+    and #$00FF
+    beq :++
+    clc
+    adc camera_x
+    cmp #CLOSING_LAST
+    bcc :+++
+    lda #CLOSING_LAST
+    bra :+++
+:   rts
+:   lda camera_x
+:   sta camera_x
+    lda camera_x_low
+    and #$00FF
+    sta camera_x_low
+    lda camera_push             ; (up the screen is less)
+    eor #$FFFF
+    inc a
+    clc
+    adc camera_y_low
+    sta camera_y_low
+    xba
+    and #$00FF
+    cmp scene_low
+    bcc :+
+    lda scene_low
+:   sta camera_y
+    rts
+.elseif STAGE >= 2
+    rts                         ; (it stays: the end's pictures are layers of their own, park.s)
+.endif
     cmp #PHASE_ENDING
     bne :+
     lda camera_push             ; (up the screen is less)
@@ -958,9 +1420,15 @@ move_camera:                    ; (a player's slot: 4 times its character)
 :   sec
     sbc #144
     bmi @height
+.if LATER
+    cmp scene_last
+    bcc :+
+    lda scene_last
+.else
     cmp #CAMERA_LAST + 1
     bcc :+
     lda #CAMERA_LAST
+.endif
 :   sta work                ; where it would be
     lda slot_x,x
     cmp slot_x,y
@@ -991,9 +1459,16 @@ move_camera:                    ; (a player's slot: 4 times its character)
     sbc #200
     bpl :+
     lda #$0000
-:   cmp #CAMERA_LOW + 1
+:
+.if LATER
+    cmp scene_low
+    bcc :+
+    lda scene_low
+.else
+    cmp #CAMERA_LOW + 1
     bcc :+
     lda #CAMERA_LOW
+.endif
 :   cmp camera_y
     beq @done
     bcc @higher
@@ -1017,7 +1492,11 @@ ask_column:
     cmp next_column
     bcc @done
     lda next_column
+.if LATER
+    cmp SC_COLUMNS
+.else
     cmp #SCENE_COLUMNS
+.endif
     bcs @done
     sta column_job
     inc next_column
@@ -1031,6 +1510,12 @@ ask_column:
 choose_cells:
     lda #$FFFF
     sta late_end
+    stz gathers
+    lda #^GATHERED
+    ldx SA1_JOB
+    beq :+
+    lda #^GATHERED_HERE         ; (it begins the stage meanwhile, behind the title card)
+:   sta gather_bank
     ; the blocks of a large frame that did not fit in the last vertical blank come first
     ldy #$0000
     ldx late_from
@@ -1046,19 +1531,45 @@ choose_cells:
     stz late_from
 @all_came:
     sty queued
-    tya
+    ldx half_slot
+    bmi :+
+    jsr other_half
+:   lda queued
     lsr
     lsr
     lsr
     lsr
     sta work
     lda #BLOCKS_A_FRAME
+.if STAGE = 4
+    ldx patch_job
+    bpl @with
+.endif
     ldx column_job
     bmi :+
+@with:
     lda #BLOCKS_WITH_COLUMN
 :   sec
     sbc work
-    sta budget
+    bcs :+
+    lda #$0000
+:   sta budget
+.if STAGE = 2
+    lda boss_left_tiles
+    bne :+
+    lda boss_pose
+    beq :+
+    cmp boss_map_shown
+    beq :+
+    lda budget
+    sec
+    sbc #POSE_BLOCKS
+    bcs :++
+    lda #$0000
+    bra :++
+:   lda budget
+:   sta budget
+.endif
     lda #$FFFF
     sta skipped
     lda #SLOTS
@@ -1083,7 +1594,7 @@ choose_cells:
     bpl :+
     lda #$0000
 :   sta cells_turn
-    rts
+    jmp gather
 @changed:
     lda slot_wanted,x
     bne :+
@@ -1095,6 +1606,7 @@ choose_cells:
     sta frame_at + 2
     ldy #$0004
     lda [frame_at],y
+    and #$00FF
     sta work_2                  ; the blocks it needs
     cmp budget
     beq :+
@@ -1115,6 +1627,10 @@ choose_cells:
     stx skipped
     bra @next
 @there_is:
+    lda budget
+    cmp work_2
+    bcc @halves
+@at_once:
     jsr give_back
     lda frame_at
     sta slot_frame,x
@@ -1130,28 +1646,39 @@ choose_cells:
     lda #16 * BLOCKS_A_FRAME
     sta late_from
     txa
-    asl
-    asl
-    sta work
-    asl
-    adc work                    ; (24 bytes an object)
+    SLOT_PLACE
+    clc
     adc #2 * BLOCKS_A_FRAME
     sta late_end
     lda #$0000
 :   sta budget
-    lda [frame_at]
-    sta source                  ; its tiles
-    ldy #$0002
-    lda [frame_at],y
-    sta source + 2
     phx
+    jsr ask_gather
     txa
-    asl
-    asl
+    SLOT_PLACE
     sta block_at
-    asl
-    adc block_at
-    sta block_at                ; 24 bytes an object
+    jsr queue_blocks
+    plx
+    jmp @next
+@halves:
+    lda free_count
+    cmp #BLOCKS_A_FRAME
+    bcc :+
+    lda #BLOCKS_A_FRAME
+:   sta half_came
+    lda work_2
+    sec
+    sbc half_came
+    sta half_left
+    cmp #BLOCKS_A_FRAME + 1
+    bcs @at_once                ; (no room for both)
+    jsr first_half
+    jmp @next
+
+; work_2 free blocks for the cells at 'source': their first tiles to slot_tiles + block_at, their copies to the queue
+queue_blocks:
+    .a16
+    .i16
 @block:
     dec free_count
     lda free_count
@@ -1192,8 +1719,188 @@ choose_cells:
     sta queued
     dec work_2
     bne @block
+    rts
+
+; the object X's frame frame_at, work_2 blocks: the first half_came
+first_half:
+    .a16
+    .i16
+    stx half_slot
+    lda frame_at
+    sta half_frame
+    lda frame_at + 2
+    sta half_frame + 2
+    jsr ask_gather
+    lda half_came
+    sta work_2
+    phx
+    lda #half_tiles - slot_tiles
+    sta block_at
+    jsr queue_blocks
     plx
-    jmp @next
+    lda source
+    sta half_source
+    lda source + 2
+    sta half_source + 2
+    stz budget
+    rts
+
+; and the rest, of the object X: it shows the frame from now on
+other_half:
+    .a16
+    .i16
+    jsr give_back
+    lda half_frame
+    sta slot_frame,x
+    lda half_frame + 2
+    sta slot_frame_bank,x
+    lda half_left
+    sta work_2
+    clc
+    adc half_came
+    sta slot_blocks,x
+    lda half_source
+    sta source
+    lda half_source + 2
+    sta source + 2
+    txa
+    SLOT_PLACE
+    tax
+    ldy #$0000
+:   lda half_tiles,y
+    sta slot_tiles,x
+    inx
+    inx
+    iny
+    iny
+    dec half_came
+    bne :-
+    stx block_at
+    jsr queue_blocks
+    lda #$FFFF
+    sta half_slot
+    rts
+
+; the cells of the frame frame_at, work_2 blocks, for the next place in 'gathered': source, that place
+ask_gather:
+    .a16
+    .i16
+    phx
+    lda work_2
+    xba
+    asl                         ; 512 bytes a block
+    sta source
+    clc
+    adc gather_to
+    cmp #GATHERED_BYTES + 1     ; (a frame's are one after the other)
+    bcc :+
+    stz gather_to
+:   ldx gathers
+    lda [frame_at]
+    sta GATHERS,x
+    ldy #$0002
+    lda [frame_at],y
+    sta GATHERS + 2,x
+    ldy #$0004
+    lda [frame_at],y
+    xba
+    and #$00FF
+    sta GATHERS + 4,x
+    lda gather_to
+    clc
+    adc #.loword(GATHERED)
+    sta GATHERS + 6,x
+    tay
+    txa
+    clc
+    adc #$0008
+    sta gathers
+    lda gather_to
+    clc
+    adc source
+    sta gather_to
+    sty source
+    lda gather_bank
+    sta source + 2
+    plx
+    rts
+
+; the cells asked for: the SA-1 brings them together while this CPU draws (end_frame waits for it), or when it is busy this
+; CPU does, by a DMA to its own RAM. That is before any HDMA is on: the title card
+gather:
+    .a16
+    ldx gathers
+    beq @none
+    lda gather_bank
+    cmp #^GATHERED
+    bne @here
+    stx GATHER_BYTES
+    lda #JOB_GATHER
+    sta SA1_JOB
+    sta gathering
+@none:
+    rts
+@here:
+    stx GATHER_BYTES            ; (the SA-1 begins the stage, and has no use for the page)
+    phb
+    phd
+    BYTE_A
+    lda #^GATHERED_HERE
+    pha
+    plb
+    WORD_A
+    jsr unpack_gathers
+    pld
+    plb
+    rts
+
+; the frames of GATHERS unpacked, to the data bank's RAM. For both CPUs: by the SA-1, or this one when it is busy
+unpack_gathers:
+    .a16
+    .i16
+    lda #UNPACK_PAGE
+    tcd
+    lda #$0000
+@frame:
+    sta <GATHER_NEXT
+    tax
+    lda f:GATHERS,x
+    sta <GATHER_FROM
+    lda f:GATHERS + 2,x
+    sta <GATHER_FROM + 2
+    lda f:GATHERS + 4,x
+    sta <GATHER_LEFT
+    lda f:GATHERS + 6,x
+    sta <GATHER_TO
+@run:
+    lda [GATHER_FROM]
+    sta <GATHER_NUMBER
+    inc <GATHER_FROM
+    inc <GATHER_FROM
+    lda [GATHER_FROM]
+    and #$00FF
+    sta <GATHER_RUN
+    inc <GATHER_FROM
+@cell:
+    ldx <GATHER_TO
+    lda <GATHER_NUMBER
+    inc <GATHER_NUMBER
+    jsl CELL_UNPACK
+    lda <GATHER_TO
+    NEXT_CELL
+    sta <GATHER_TO
+    dec <GATHER_LEFT
+    beq @done
+    dec <GATHER_RUN
+    bne @cell
+    bra @run
+@done:
+    lda <GATHER_NEXT
+    clc
+    adc #$0008
+    cmp f:GATHER_BYTES
+    bne @frame
+    rts
 
 ; the object X's blocks to the free ones
 give_back:
@@ -1202,11 +1909,7 @@ give_back:
     phx
     phy
     txa
-    asl
-    asl
-    sta block_at
-    asl
-    adc block_at
+    SLOT_PLACE
     tax
     lda free_count
     asl
@@ -1231,6 +1934,8 @@ give_back:
     rts
 
 draw_objects:
+    inc draw_count
+    stz near_top
     ; the ninth bits of the sprites' places
     ldx #$001E
 :   stz oam + $200,x
@@ -1313,6 +2018,12 @@ draw_objects:
     tya
 @faces:
     sta oam_at
+.if LATER
+    lda back_white
+    beq :+
+    jmp @drawn_all              ; (nothing else before the white)
+:
+.endif
     ldx #$0000
 @object:
     stx work_2
@@ -1327,6 +2038,8 @@ draw_objects:
     cpx #2 * SLOTS
     bne @object
 @drawn:
+    jsr draw_shadows
+@drawn_all:
     ; the sprites the last frame had and this has not: below the screen
     lda oam_at
     tax
@@ -1343,10 +2056,89 @@ draw_objects:
     inx
     bra :-
 :   lda camera_x
+.if LATER
+    clc
+    adc #256
+    cmp SC_LAST
+.else
     cmp #CAMERA_LAST - 256      ; (the clouds begin there)
+.endif
     bcc :+
+.if STAGE = 7
+    lda stage_phase
+    cmp #PHASE_ENDING
+    bcs :+                      ; (the curtain has nearly all the sprites there are, but 16 on a line with the faces)
+.endif
     jsr spare_the_faces
 :   rts
+
+; the shadows of those in the air, on the floor under them, after all the sprites
+draw_shadows:
+    .a16
+    ldx #2 * SLOTS - 2
+@object:
+    lda slot_shadow,x
+    beq @next
+    dec a
+    asl
+    tay
+    lda shadow_cells,y
+    tay
+    lda slot_x,x
+    sec
+    sbc camera_x
+    sta draw_x
+    lda slot_floor,x
+    sec
+    sbc camera_y
+    sta draw_y
+    lda slot_shadow_flip,x
+    ora #2 * 16                 ; (their block)
+    sta draw_attributes
+    lda a:$0000,y
+    sta cells_left
+    phx
+    ldx oam_at
+@cell:
+    cpx #$0200
+    bcs @full
+    lda a:$0002,y
+    clc
+    adc draw_x
+    cmp #$00F1                  ; (over a side: it goes, a shadow can)
+    bcs @skip
+    sta work
+    lda a:$0004,y
+    clc
+    adc draw_y
+    dec a                       ; (a sprite is shown a line below its place)
+    cmp #$00E0
+    bcs @skip
+    xba
+    ora work
+    sta oam,x
+    lda a:$0006,y
+    ora draw_attributes
+    sta oam + 2,x
+    inx
+    inx
+    inx
+    inx
+@skip:
+    tya
+    clc
+    adc #$0006
+    tay
+    dec cells_left
+    bne @cell
+@full:
+    stx oam_at
+    plx
+@next:
+    dex
+    dex
+    bpl @object
+    rts
 
 ; where a line has more than 17 of these sprites the console leaves out the first ones: with the boss, the clouds and the
 ; faces it would be a face. So the farthest go from the lines of the bars, once there are 13 besides the faces. What each
@@ -1354,14 +2146,37 @@ draw_objects:
 spare_the_faces:
     .a16
     lda faces_shown
-    beq @done
+    bne :+
+    rts
+:
     lda #$2222                  ; 13 more are F
     sta work
     sta drawn
-    ldx #FACES_OAM
+    ; the objects that reach there (draw_object)
+    stz near_at
+    stz near_end
+@object:
+    ldy near_at
+    cpy near_top
+    bcc :+
+    rts
+:
+    iny
+    iny
+    sty near_at
+    lda near_from - 2,y         ; (where some of an object's cells are beside the screen its end is in the next one)
+    cmp near_end
+    bcs :+
+    lda near_end
+:   tax
+    lda near_to - 2,y
+    cmp oam_at
+    bcc :+
+    lda oam_at
+:   sta near_end
 @cell:
-    cpx oam_at
-    bcs @done
+    cpx near_end
+    bcs @object
     lda oam,x
     cmp #(HUD_Y + 24) * 256     ; (most are below the bars)
     bcc :+
@@ -1412,8 +2227,6 @@ spare_the_faces:
     lda #$F0F0
     sta oam,x
     bra @next
-@done:
-    rts
 .macro LINE_COUNTS first, second, third, fourth     ; (a sprite is shown a line below its place)
 .repeat HUD_Y + 24 + 15, ROW
     .word (ROW - 14 <= first && ROW > first) | (ROW - 14 <= second && ROW > second) << 4 | (ROW - 14 <= third && ROW > third) << 8 | (ROW - 14 <= fourth && ROW > fourth) << 12
@@ -1424,112 +2237,6 @@ line_counts:
 line_counts_2:
     LINE_COUNTS HUD_Y + 13, HUD_Y + 16, HUD_Y + 20, HUD_Y + 24
 
-; the cells of the object X's frame (convert.py's characters: tiles, bank, blocks, cells, then x, flipped x, y, tile and
-; palette)
-.macro CELLS across
-    .local cell, on_screen, edge, off, down, high, next_block, last_of_block, late, past, away, back, done
-cell:
-    lda $0000 + across,y
-    clc
-    adc draw_x
-    cmp #$00F1
-    bcs edge                    ; (over a side, or past it)
-on_screen:
-    sta work
-    lda $0004,y
-    clc
-    adc draw_y
-    cmp #224
-    bcs high
-down:
-    xba
-    and #$FF00
-    ora work
-    sta oam,x
-    lda $0006,y
-    bmi last_of_block
-    adc tile_base               ; (C is clear)
-    sta oam + 2,x
-    inx
-    inx
-    inx
-    inx
-off:
-    lda $0006,y
-    bmi next_block
-    tya
-    clc
-    adc #$0008
-    tay
-    dec cells_left
-    bne cell
-    jmp done
-last_of_block:                  ; (8000 with its tile)
-    clc
-    adc tile_base
-    and #$7FFF
-    sta oam + 2,x
-    inx
-    inx
-    inx
-    inx
-next_block:
-    tya
-    clc
-    adc #$0008
-    tay
-    dec cells_left
-    beq done
-    stx work
-    ldx block_at
-    cpx late_end
-    beq late
-    lda slot_tiles,x
-    inx
-    inx
-    stx block_at
-    ora draw_attributes
-    sta tile_base
-    ldx work
-    jmp cell
-late:
-    ldx work
-    bra done
-high:
-    cmp #.loword(-15)
-    bcc away
-    clc
-    jmp down
-away:
-    jmp off
-back:
-    jmp on_screen
-edge:
-    cmp #$0100
-    bcc back
-    cmp #.loword(-15)
-    bcc away
-    and #$00FF
-    sta work
-    lda $0004,y
-    clc
-    adc draw_y
-    cmp #224
-    bcc past
-    cmp #.loword(-15)
-    bcc away
-past:
-    jsr ninth_bit
-    lda $0004,y
-    clc
-    adc draw_y
-    clc
-    jmp down
-done:
-.endmacro
-
-.zeropage
-draw_attributes: .res 2
 
 .code
 draw_object:
@@ -1553,6 +2260,7 @@ draw_object:
     sta draw_y
     lda #$FFFF
     sta behind_car
+.if STAGE = 1
     lda slot_y,x
     cmp #CAR_Y
     bcs :+
@@ -1565,15 +2273,21 @@ draw_object:
     bcs :+
     lda oam_at
     sta behind_car
-:   lda slot_flip,x
+:
+.endif
+    lda slot_flip,x
     sta draw_attributes
+    phb
+    lda slot_frame_bank,x
+    BYTE_A
+    pha
+    plb
+    WORD_A
+    jsr frame_attributes
+    ldy slot_frame,x
     phx
     txa
-    asl
-    asl
-    sta block_at
-    asl
-    adc block_at
+    SLOT_PLACE
     tax
     lda slot_tiles,x
     ora draw_attributes
@@ -1582,12 +2296,6 @@ draw_object:
     inx
     stx block_at
     plx
-    phb
-    lda slot_frame_bank,x
-    BYTE_A
-    pha
-    plb
-    WORD_A
     ; its cells, as many as there are sprites left
     lda #$0200
     sec
@@ -1597,31 +2305,50 @@ draw_object:
     bne :+
     jmp object_done
 :
-    cmp $0006,y
-    bcc :+
+    sta cells_left
     lda $0006,y
-:   sta cells_left
-    tya
+    and #$00FF
+    cmp cells_left
+    bcs :+
+    sta cells_left
+:
+    ; does it reach up to the bars? then spare_the_faces has to look at it
+    lda draw_y
     clc
-    adc #12                     ; (convert.py's FRAME)
-    tay
-    lda draw_attributes
+    adc $000E,y
+    sec
+    sbc #HUD_Y + 24
+    bpl :+
+    ldx near_top
+    lda oam_at
+    sta near_from,x
+    lda cells_left
+    asl
+    asl
+    clc
+    adc oam_at
+    sta near_to,x
+    inx
+    inx
+    stx near_top
+:
     ldx oam_at
-    bit #$4000
-    beq :+
-    jmp object_flipped
-:   CELLS 0
-    jmp object_end
-object_flipped:
-    CELLS 2
+    jsr draw_cells
 object_end:
     stx oam_at
 object_done:
     plb
+    lda remap_from
+    beq :+
+    jsr remap_sprites
+:
+.if STAGE = 1
     lda behind_car
     bpl behind_the_car
+.endif
     rts
 
+.if STAGE = 1
 ; the police car is in layer B, the street under it in A: the cells of who stands farther than it that touch it go
 ; between the two layers. The others stay before both, for the walls above are in B too
 behind_the_car:
@@ -1667,6 +2394,8 @@ behind_the_car:
 @done:
     rts
 
+.endif
+
 ; the ninth bit of the x of the sprite X (its place in oam)
 ninth_bit:
     phx
@@ -1692,41 +2421,7 @@ ninth_bit:
 
 ; ---- what the street changes on its way ----
 
-; the sprites' palettes that change: the next of the table once the camera is there, or at the closing scene
-ask_palette:
-    .a16
-    lda palette_job
-    bne @done
-    ldx palette_next
-    cpx #PALETTE_CHANGES_BYTES
-    bcs @done
-    lda f:palette_changes,x
-    cmp #$FFFF
-    beq @last
-    clc
-    adc #32                     ; (the arcade's camera)
-    cmp camera_x
-    beq @change
-    bcs @done
-@change:
-    lda f:palette_changes + 2,x
-    sta palette_to
-    txa
-    clc
-    adc #.loword(palette_changes) + 4
-    sta palette_job
-    txa
-    clc
-    adc #36
-    sta palette_next
-@done:
-    rts
-@last:
-    lda stage_phase
-    cmp #PHASE_ENDING
-    bcc @done
-    bra @change
-
+.if STAGE = 1
 ; what hangs over the street: its tiles, map and palette on their way as the vertical blanks have the time, then the
 ; HDMA's tables. The lights from the camera's last place on, the balloon after the boss
 ask_hanging:
@@ -1922,7 +2617,9 @@ ask_shutter:
     sta shutter_job
 @done:
     rts
+.endif
 
+.if .not LATER
 ; the light: off when the boss comes, on the street until it lands and on the sky until it is beaten
 light:
     .a16
@@ -1947,6 +2644,7 @@ light:
     beq @done
     dec light_level
     rts
+.endif
 
 ; ---- the status bars ----
 
@@ -2045,9 +2743,31 @@ put_box:
     plx
     rts
 
+.macro LOAD_ROW tiles, place
+    ldx #place
+    stx $2116
+    ldx #$1801
+    stx $4300
+    ldx #.loword(tiles)
+    stx $4302
+    ldx #$0100
+    stx $4305
+    BYTE_A
+    lda #$80
+    sta $2115
+    lda #^(tiles)
+    sta $4304
+    lda #$01
+    sta $420B
+    WORD_A
+.endmacro
+
 ; the same at once, with the screen off
 load_faces:
     .a16
+    ; (and the shadows)
+    LOAD_ROW shadow_tiles, SPRITE_TILES + $0200
+    LOAD_ROW shadow_tiles + $0100, SPRITE_TILES + $0300
     ldx #$0002
 @face:
     phx
@@ -2197,8 +2917,13 @@ status_bar:
     jsr put
     ; the vitality, 28 the whole: 4 pieces of 8 pixels, in two rows
     lda stage_phase
+.if STAGE = 8
+    cmp #PHASE_OPENING          ; (it has phases before this one, between its two fights)
+    bne :+
+.else
     cmp #PHASE_PLAY
     bcs :+
+.endif
     lda #40                     ; (the players come after the opening)
     bra :++
 :   lda seat_vitality,y
@@ -2390,11 +3115,48 @@ nmi_fast:
     sta $420B
     WORD_A
     jsr copy_colours
-    jsr copy_cells
-    jsr copy_column
-    jsr copy_others
-    ; the scroll: the console shows a layer's line 1 first
+.if LATER
+.ifdef CYCLES
+    jsr copy_cycle
+.endif
+    jsr copy_scene_palettes
+.else
+    jsr copy_sprite_palettes
+.endif
+.if STAGE = 2
+    jsr boss_lines
+.elseif PICTURES
+    jsr wave_nmi
+.endif
+    ; the scroll: the console shows a layer's line 1 first. (Before the copies, which can take longer
+    ; than the vertical blank)
+.if STAGE = 2
+    lda ending_shown
+    cmp #CLIFF_SHOWN
+    bcc :+
+    jsr ending_scroll
+    bra @scrolled
+:
+.endif
     BYTE_A
+.if STAGE = 8
+    WORD_A
+    lda camera_x
+    clc
+    adc front_x
+    BYTE_A
+    sta $210D
+    xba
+    sta $210D
+    WORD_A
+    lda camera_x
+    clc
+    adc back_x
+    BYTE_A
+    sta $210F
+    xba
+    sta $210F
+.else
     lda camera_x
     sta $210D
     lda camera_x + 1
@@ -2403,17 +3165,52 @@ nmi_fast:
     sta $210F
     lda camera_x + 1
     sta $210F
+.endif
     WORD_A
     lda camera_y
+.if STAGE = 7 || STAGE = 8
+    clc
+    adc front_lift              ; (the helicopter, in the front layer)
+.endif
     dec a
     BYTE_A
     sta $210E
     xba
     sta $210E
+.if LATER
+    WORD_A
+    lda layer_a_down
+    dec a
+    BYTE_A
+    sta $2110
+    xba
+    sta $2110
+.else
     xba
     sta $2110
     xba
     sta $2110
+.endif
+    WORD_A
+.if STAGE = 2
+@scrolled:
+.endif
+    jsr copy_cells
+    jsr copy_column
+.if LATER
+    jsr copy_row
+.if STAGE = 7
+    jsr clear_row
+.endif
+.if STAGE = 4 || STAGE = 7
+    jsr copy_patch
+.endif
+.endif
+    jsr copy_others
+.if STAGE = 2
+    jsr park_nmi
+.endif
+    BYTE_A
     ; what hangs over the street
     lda light_level
     ora #$E0
@@ -2423,13 +3220,28 @@ nmi_fast:
     lda over_on
     beq :+
     lda #$20
-:   ldy hang_shown
+:
+.if STAGE = 2 || PICTURES
+.if STAGE = 2
+    ldy boss_shown
+.else
+    ldy wave_on
+.endif
+    beq :+
+    ora #$80                    ; the front layer's lines: the boss's; the back one's: the wave's
+:
+.endif
+    ldy hang_shown
     beq :+
     ora #$C0
     sta $420C
     bra :++
 :   sta $420C
+.if STAGE = 8
+    lda front_map
+.else
     lda #(LAYER_B_MAP >> 8) | 1
+.endif
     sta $2107
 :   lda #$0F
     sta $2100
@@ -2467,6 +3279,19 @@ copy_cells:
     beq @run
     ldy #$2001
 @run:
+.if STAGE = 2 || PICTURES
+.if STAGE = 2
+    lda boss_shown              ; (and the boss's, whose table boss_lines has given)
+.else
+    lda wave_on                 ; (and the wave's and the sky's: wave_nmi has)
+.endif
+    beq :+
+    tya
+    ora #$8000
+    tay
+:
+.endif
+@next:
     lda cells_queue,x
     sta $2116
     lda cells_queue + 2,x
@@ -2481,7 +3306,7 @@ copy_cells:
     adc #$0008
     tax
     cpx copied
-    bne @run
+    bne @next
     ldx late_from
     bne @none                   ; (the rest in the next)
     stz queued
@@ -2492,7 +3317,7 @@ copy_cells:
 copy_colours:
     .a16
     lda over_on
-    beq @colours
+    beq @fading
     dec over_wait
     bne :+
     lda #OVER_STEP
@@ -2511,6 +3336,7 @@ copy_colours:
     sta over_table + 3
     lda f:hud_palettes + 2 * 14
     sta over_table + 8
+@fading:
     lda fade_job
     beq @colours
     ldy #$2200                  ; from 'faded' to the colours,
@@ -2538,7 +3364,11 @@ copy_colours:
     lda palette_to
     BYTE_A
     sta $2121
+.if LATER
+    lda #$00                    ; (none: scenes.s's)
+.else
     lda #^palettes
+.endif
     sta $4304
     ldx #$2200
     stx $4300
@@ -2596,6 +3426,7 @@ copy_others:
     sta $420B
     WORD_A
 @shutter:
+.if STAGE = 1
     lda shutter_job
     bmi @done
     ; the row's 20 words of what is behind it
@@ -2628,9 +3459,10 @@ copy_others:
     lda #$FFFF
     sta shutter_job
 @done:
+.endif
     rts
 
-; the map's column column_job of both layers: the tiles it brings, then its 32 map words
+; the map's column column_job of both layers: the tiles it brings, then its 32 map words (a later stage's: scenes.s)
 .macro COPY_LAYER map, records, index, place
     .local run, no_runs
     lda column_job
@@ -2684,9 +3516,12 @@ no_runs:
     ora #place
     sta $2116
     lda column_job
-    xba
-    lsr
-    lsr                     ; x 64
+    asl
+    asl
+    asl
+    asl
+    asl
+    asl                     ; x 64 (a stage can have more than 256 columns)
     clc
     adc #.loword(map)
     sta $4302
@@ -2704,6 +3539,7 @@ no_runs:
 work_2_nmi:     .res 2
 
 .code
+.if .not LATER
 copy_column:
     lda column_job
     bpl :+
@@ -2713,6 +3549,7 @@ copy_column:
     COPY_LAYER layer_a_map, layer_a_records, layer_a_index, LAYER_A_MAP
     COPY_LAYER layer_b_map, layer_b_records, layer_b_index, LAYER_B_MAP
     rts
+.endif
 
 nothing:
     rti
@@ -2756,7 +3593,23 @@ sa1_start:
     beq @job
     cmp #JOB_FRAME
     beq :+
+    cmp #JOB_GATHER
+    beq @gather
+    cmp #JOB_REEL
+    beq @reel
+    cmp #JOB_UNPACK
+    beq @unpack
     jsr start_fight
+    bra @done
+@gather:
+    jsr gather_cells
+    bra @done
+@unpack:
+    lda f:UNPACK_GROUP
+    jsr bring_group
+    bra @done
+@reel:
+    jsr unpack_reel
     bra @done
 :   jsr update_fight
 @done:
@@ -2765,23 +3618,45 @@ sa1_start:
     bra @job
 
 .assert WAIT_CODE_BYTES <= 16, error, "wait_code"
+.assert .loword(GATHERED) + GATHERED_BYTES <= $F000 && .loword(GATHERED) = .loword(GATHERED_HERE), error, "gathered"
+
+gather_cells:
+    .a16
+    .i16
+    phd
+    jsr unpack_gathers
+    pld
+    rts
 .include "fight.s"
 .include "sound.s"
 .include "reel.s"
+.include "unpack.s"
+.include "sprites.s"
+.if LATER
+.include "scenes.s"
+.if PICTURES
+.if STAGE = 8
+.include "power.s"
+.else
+.include "gorge.s"
+.endif
+.endif
+.elseif STAGE = 2
+.include "park.s"
+.else
 .include "select.s"
 .include "story.s"
+.endif
 
 .rodata
 zero:       .byte 0
 ninth_bits: .byte $01, $04, $10, $40
 ; the pad's right 1, left 2, down 4, up 8 to the arcade's left 1, right 2, up 4, down 8
 joystick:   .word 0, 2, 1, 0,  8, 10, 9, 8,  4, 6, 5, 4,  0, 2, 1, 0
-demo_script:
-.ifdef PADS
-.include "pads.inc"
-.else
-.include "demo.inc"
+.ifndef DEMO_SCRIPT
+DEMO_SCRIPT = 0                 ; (build.py: where the pads of --demo and --pads are)
 .endif
+demo_script = DEMO_SCRIPT
 .include "tables.inc"
 .include "hud.inc"
 
@@ -2791,11 +3666,9 @@ demo_script:
     .byte $23                       ; LoROM with an SA-1
     .byte $34                       ; ROM, SA-1, RAM
     .byte ROM_SIZE
-    .byte $06, $01, $00, $00        ; 64 KB of RAM; North America
+    .byte $07, $01, $00, $00        ; 128 KB of RAM; North America
     .word $FFFF, $0000              ; build.py writes the checksum
     .word 0, 0
     .word .loword(nothing), .loword(nothing), .loword(nothing), .loword(nmi), 0, .loword(nothing)
     .word 0, 0
     .word .loword(nothing), 0, .loword(nothing), .loword(nothing), .loword(reset), .loword(nothing)
-
-.include "banks.inc"

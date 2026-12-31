@@ -31,6 +31,9 @@ animate_enemy:
     dec a:$0008,x
     rts
 @show:
+    lda a:$0000,x               ; drawn: what asked for it at another size is done (079A2E). A slot freed in the same frame is
+    and #$EF                    ; free only by this
+    sta a:$0000,x
     stz a:$0006,x
     lda a:$0004,x
     rep #$20

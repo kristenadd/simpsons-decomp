@@ -94,7 +94,7 @@ Not as the arcade:
 
 ## The cartridge
 
-8 MB, the most an SA-1 can take, and 74 KB of them are free. The SA-1 shows 7 of its 8 blocks of a megabyte at once (`pool.py`):
+8 MB, the most an SA-1 can take, and 72 KB of them are free. The SA-1 shows 7 of its 8 blocks of a megabyte at once (`pool.py`):
 
 | block | where a program sees it | what is in it |
 |---|---|---|
@@ -278,7 +278,7 @@ next half, some 90 ms, in a frame that is late already.
 
 ## What is left
 
-1. The two bonus rounds. There are 74 KB for them; more room: song 8000 as notes (some 236 KB), the sound images packed
+1. The two bonus rounds. There are 72 KB for them; more room: song 8000 as notes (some 236 KB), the sound images packed
    each over the one before (19 KB).
 2. A run on a console.
 3. What Not as the arcade lists.

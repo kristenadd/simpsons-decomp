@@ -50,6 +50,9 @@ spawn_kind_90_effect
 obstacle_smashed_steps
 obstacle_smashed
 obstacle_smashed_end
+obstacle_knocked_steps
+obstacle_knocked
+obstacle_knocked_fall
 hurry_up
 hurry_up_after_hit
 hurry_up_check_scroll

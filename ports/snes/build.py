@@ -290,8 +290,7 @@ def link(arguments, options, name):
             "CYCLES=1"] * any(scene.cycle or any(len(steps) > 1 for _, _, steps in stages.STAGES[STAGE].pictures) for scene in stages.STAGES[STAGE].scenes)
     if "pads" in options:
         defines += ["DEMO=1"] * ("demo" not in options)
-    if "script" in own:
-        defines.append(f"DEMO_SCRIPT={pool.seen(own['script'], STAGE)}")
+    defines.append(f"DEMO_SCRIPT={pool.seen(own['script'], STAGE)}")
     subprocess.run(["ca65", "-g", "-I", str(DATA), "-I", str(FIRST_DATA), "-I", str(HERE), "--bin-include-dir", str(DATA)]
                    + [part for define in defines for part in ("-D", define)]
                    + ["-o", str(OUT / f"{name}.o"), str(HERE / "main.s")], check=True)
@@ -333,10 +332,21 @@ def packed(pieces):
     return {piece: path.with_suffix(".pack").read_bytes() for piece, path in paths.items()}
 
 
+ATTRACT_PADS = 1700             # frames: reel.s's DEMO_SKIPS and DEMO_FRAMES are less
+
+
 def demo_script(arguments):
-    """The pads of --pads or --demo, as main.s reads them: frames, pad 1, pad 2. They have the last bank of the cells' room"""
+    """The pads of --pads or --demo, or the attract mode's game's, which are the first of demo.inc's, as main.s reads them: frames, pad 1,
+    pad 2. They have the last bank of the cells' room"""
     lines = Path(arguments.get("pads", HERE / "demo.inc")).read_text()
     words = [int(word.strip().replace("$", "0x"), 0) for line in re.findall(r"^\s*\.word ([^;\n]*)", lines, re.M) for word in line.split(",")]
+    if not any(argument.startswith("--pads=") or argument == "--demo" for argument in sys.argv):
+        frames = 0
+        for at in range(0, len(words), 3):
+            frames += words[at]
+            if frames > ATTRACT_PADS:
+                words = words[:at + 3] + [0]
+                break
     script = b"".join(word.to_bytes(2, "little") for word in words)
     # (as much as a bank has: then nothing pressed)
     return script if len(script) <= 0x8000 else script[:0x7FF8 // 6 * 6] + bytes(6)
@@ -488,16 +498,13 @@ def main():
     room = with_sprites()
     convert_rest()
     room.put(REELS_AT, (data_of(1) / "reels.bin").read_bytes())
-    plans, script = plan(room), None
-    if "pads" in options or "demo" in options:
-        script = demo_script(arguments)
-        place = room.take(len(script), PROGRAMS, "the pads")
-        room.put(place, script)
+    plans, script = plan(room), demo_script(arguments)
+    place = room.take(len(script), PROGRAMS, "the pads")
+    room.put(place, script)
     links = []
     for stage in PROGRAMS:
         plans[stage]["unpack"] = pickle.loads((OUT / "pool.pk").read_bytes())["unpack"]
-        if script:
-            plans[stage]["script"] = place
+        plans[stage]["script"] = place
         (OUT / f"{name}{part_of(stage)}.plan").write_bytes(pickle.dumps(plans[stage]))
         links.append(subprocess.Popen([sys.executable, str(Path(__file__).resolve()), f"--link={stage}", *sys.argv[1:]]))
     if any([run.wait() for run in links]):

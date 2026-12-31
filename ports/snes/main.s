@@ -1022,7 +1022,9 @@ begin_street:
     lda attract_on
     beq :+
     jsr show_over               ; (over the attract's game)
+    stz over_on                 ; (its glow not yet: in the middle of a screen its table would be read from where the last round left it)
     jsr copy_cells
+    inc over_on
 :   BYTE_A
     lda #$17
     sta $212C
@@ -3653,9 +3655,6 @@ zero:       .byte 0
 ninth_bits: .byte $01, $04, $10, $40
 ; the pad's right 1, left 2, down 4, up 8 to the arcade's left 1, right 2, up 4, down 8
 joystick:   .word 0, 2, 1, 0,  8, 10, 9, 8,  4, 6, 5, 4,  0, 2, 1, 0
-.ifndef DEMO_SCRIPT
-DEMO_SCRIPT = 0                 ; (build.py: where the pads of --demo and --pads are)
-.endif
 demo_script = DEMO_SCRIPT
 .include "tables.inc"
 .include "hud.inc"

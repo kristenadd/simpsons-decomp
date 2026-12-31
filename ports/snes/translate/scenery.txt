@@ -216,6 +216,7 @@ item_taken
 food_jump_out_start
 food_jump_out_bounce
 food_jump_out_expire
+food_jump_out_start_vanish
 food_jump_out_vanish
 hurry_up
 hurry_up_enter

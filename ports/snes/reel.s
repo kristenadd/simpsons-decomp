@@ -143,6 +143,7 @@ play_reel:
 @pressed:
     sec
 :   lda #$0001
+    sta reel_over
     sta REEL_STOP
     jmp wait_code               ; (the carry stays)
 
@@ -253,7 +254,10 @@ reel_nmi:
     .a16
     .i16
     inc reel_tick
-    lda reel_stay
+    lda reel_over
+    beq :+
+    jmp @lit                    ; done: the picture stays, and the ring is no longer the reel's
+:   lda reel_stay
     beq @record
     dec reel_stay
     jmp @lit

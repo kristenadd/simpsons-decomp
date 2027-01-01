@@ -3,7 +3,7 @@ Name:        build.py
 Description: builds the Super Nintendo port: the data from the ROM set (convert.py), the program (ca65), the cartridge
 
 Usage: python ports/snes/build.py [--stage=N] [--demo] [--meter] [--tune] [--no-check] [--quick] [--sound] [--fewer-npcs] [--hold-goons[=N]]
-                                    [--picked=AB] [--pads=FILE] [--lives=N] [--make=N]
+                                    [--picked=AB] [--pads=FILE] [--lives=N] [--make=N] [--msu1]
 Writes build/snes/simpsons.sfc (with --demo, simpsons_demo.sfc, whose pads are demo.inc's; with --meter, _meter.sfc, whose screen is dark from the line where a frame's work ends). --tune (_tune)
 has the music alone, to compare it with the arcade's. --fewer-npcs (_fewer_npcs) leaves the stage's passers-by out and
 --hold-goons (_hold_goons) keeps goons beside the screen while N, or 2, are on it: fewer sprites on a line. --no-check
@@ -13,6 +13,8 @@ and the data as the last build left them: the console's own program alone is new
 4 nobody), as --demo does; --pads=FILE (_pads) begins at the select screen with FILE's pads.
 --stage=N (simpsons_krustyland, simpsons_stage3) is the same cartridge, but goes straight to that stage, with --picked's characters or 2 and 1,
 and N lives each with --lives=N. --make=N makes the translated code and the data of the stage N alone, for a --quick build after it.
+--msu1 (_msu1) is a cartridge that has the arcade's own music from an MSU-1, with its files beside it (sound/msu.py); without
+the chip, or a tune's file, it plays its own.
 Needs build/bin/kref too.
 Needs cc65's ca65 and ld65, the ROM sets in rom/ and assets/versions/simpsons2p (tools/extract_assets.py). The
 cartridge image holds game data: it stays in build/, which git ignores.
@@ -434,7 +436,8 @@ def digest(*parts):
 def with_sprites():
     """The cartridge with the stages' sprites in it (pool.py): as the last build left it, when they are the same"""
     folders = {stage: data_of(stage) for stage in PROGRAMS}
-    now = digest(HERE / "pool.py", HERE / "cells.py", *[folder / "frames.pk" for folder in folders.values()])
+    now = digest(HERE / "pool.py", HERE / "cells.py", *[folder / "frames.pk" for folder in folders.values()],
+                 str((data_of(1) / "reels.bin").stat().st_size).encode())
     kept = OUT / "pool.room"
     if kept.exists():
         was, room = pickle.loads(kept.read_bytes())
@@ -473,7 +476,7 @@ def part_of(stage):
 
 def main():
     arguments = dict(argument[2:].split("=") for argument in sys.argv[1:] if argument.startswith("--") and "=" in argument)
-    options = [option.replace("-", "_") for option in ("demo", "picked", "pads", "meter", "tune", "fewer-npcs", "hold-goons")
+    options = [option.replace("-", "_") for option in ("demo", "picked", "pads", "meter", "tune", "fewer-npcs", "hold-goons", "msu1")
                if any(argument.split("=")[0] == f"--{option}" for argument in sys.argv[1:])]
     first = int(arguments.get("stage", "1"))
     name = "_".join(["simpsons"] + ["krustyland" if first == 2 else f"stage{first}"] * (first > 1) + options)
@@ -510,6 +513,9 @@ def main():
     if any([run.wait() for run in links]):
         raise SystemExit("a stage's program")
     join(room, name)
+    if "msu1" in options:
+        if subprocess.run([sys.executable, str(HERE / "sound/msu.py"), str(OUT / f"{name}.sfc")]).returncode:
+            raise SystemExit("the MSU-1's music")
 
 
 if __name__ == "__main__":

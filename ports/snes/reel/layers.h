@@ -7,5 +7,6 @@ typedef struct
 	uint16_t uneven, background;                /* a layer's rows (1, 2, 4) or columns (8...) scroll apart; the background's pen */
 	uint8_t priority[4];                        /* the layers' (a low one is near) */
 	int32_t sound_count; uint16_t sounds[8];    /* the commands to the sound board */
-	uint16_t palette[2048];
+	int32_t lines;                              /* A's lines are torn apart (below) */
+	uint16_t palette[4096];                     /* and the same in the shade */
 } frame_head;

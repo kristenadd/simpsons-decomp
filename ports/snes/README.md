@@ -20,6 +20,7 @@ a console.
     python ports/snes/build.py --tune       # the music alone, no effects
     python ports/snes/build.py --meter      # the screen goes dark on the line where a frame's work ends
     python ports/snes/build.py --fewer-npcs # without stage 1's passers-by: fewer sprites go missing
+    python ports/snes/build.py --msu1       # with the arcade's own music, for an MSU-1 (below; simpsons_msu1.sfc)
     python ports/snes/build.py --hold-goons # an experiment: with 2 goons on the screen (=N: N) the others wait beside it
 
 The options go together. It needs cc65 (`ca65`, `ld65`), a C and a C++ compiler, the ROM sets in `rom/` and the project built
@@ -68,11 +69,13 @@ Not as the arcade:
 
 - The two bonus rounds, after stage 1 and before stage 7, are not there: the next stage follows.
 - The picture is 256 pixels wide, not 320. The camera follows the player ahead and never leaves the one behind.
-- Over 17 cells on a line the console leaves some out: with a crowd close together, slivers of them go missing.
+- Over 17 cells on a line the console leaves some out. Which ones changes from frame to frame (`take_turns`, main.s), so with a
+  crowd close together all flicker a little and nobody is missing for long.
   `--fewer-npcs` leaves out stage 1's bystanders at the fence and does not draw the woman in the restaurant (she stays, for she
   works its door; so does the kid in sunglasses, who opens the video arcade's). Six bot playthroughs up to the boss, with
   the same hits with and without them: 22.1 % of the frames were past the limit, 15.6 % without, and 53 % fewer lines of
-  cells were lost. `--hold-goons` alone showed no gain over three playthroughs. Both are off by default.
+  cells were lost. `--hold-goons` alone showed no gain over three playthroughs. Both are off by default. The faces of the
+  status bars never lose theirs.
 - A large new pose is there a frame or more late (at most 8 blocks of cells come in a vertical blank); an effect can
   stutter for a moment in a crowd.
 - Shadows are solid black, not see-through. A player's portrait does not flash at a hit.
@@ -94,7 +97,7 @@ Not as the arcade:
 
 ## The cartridge
 
-8 MB, the most an SA-1 can take, and 72 KB of them are free. The SA-1 shows 7 of its 8 blocks of a megabyte at once (`pool.py`):
+8 MB, the most an SA-1 can take, and some 120 KB of them are free. The SA-1 shows 7 of its 8 blocks of a megabyte at once (`pool.py`):
 
 | block | where a program sees it | what is in it |
 |---|---|---|
@@ -145,6 +148,17 @@ The SPC700 has 64 KB and 8 voices, the arcade an FM chip and 1.25 MB of samples.
 - Songs that need more than 8 voices leave notes out: stage 2's street 1,171 of 6,223, the end's 239 of 3,653.
 
 Against the arcade's recording stage 1's songs keep within some 2 dB up to 4 kHz; above 5.8 kHz they are 9 to 12 dB weaker.
+
+### The arcade's own music (MSU-1)
+
+`--msu1` makes a cartridge that plays the music from files beside it, for an MSU-1: `simpsons_msu1.sfc`, an empty
+`simpsons_msu1.msu` and 35 files `simpsons_msu1-N.pcm` (333 MB; N is the arcade's sound command). `sound/msu.py` takes them down from
+the arcade's sound program, in stereo at 44,100 Hz, each alone. A song goes round where the arcade's does: the round's length is when
+its notes begin again. Two bosses' songs get faster and faster; 8D does so for 5 minutes, and is that long. The effects stay the
+console's. Without the chip, or a tune's file, the cartridge plays its own music. The one without the option is the same as ever.
+
+It has run in mednafen's snes_faust alone, with the SA-1 beside it. Not every flash cartridge has both chips at once. The files are the
+game's music: they stay in `build/`.
 
 ## What the console allows
 
@@ -269,16 +283,17 @@ is compared by eye with the arcade's pictures; and what the playthroughs do not 
   It goes on to the next stage's program if that one's `.lbl` is beside the first.
 
 With the bot, 99 lives, Bart and Homer: eight games from stage 1 on, seven of which got over stage 2 too (the other lost), and eight each of the
-stages 3 to 8, to the stage's end and on into the next (stage 8's through the staff's names to the attract mode). None stopped.
+stages 3 to 8, to the stage's end and on into the next (stage 8's through the staff's names to the attract mode). None stopped. One of 24 later ones did, on the bomb of a goon
+of stage 4, which was not translated: it is now.
 
-**Speed.** In those games the console's part of a frame takes 169,000 to 213,000 clocks on average, of the 295,000 of the
+**Speed.** In those games the console's part of a frame takes 167,000 to 213,000 clocks on average, of the 295,000 of the
 picture; the SA-1's 77,000 to 106,000. Fewer than 2 % of the
-frames go past in stages 3, 4, 5, 7 and 8, 2 to 6 % in stages 1, 2 and 6: then a picture is shown twice. A voice can lose its ring's
+frames go past in stages 3, 4, 5, 7 and 8, 2 to 6 % in stages 1 and 6, 8 % in stage 2: then a picture is shown twice. A voice can lose its ring's
 next half, some 90 ms, in a frame that is late already.
 
 ## What is left
 
-1. The two bonus rounds. There are 72 KB for them; more room: song 8000 as notes (some 236 KB), the sound images packed
+1. The two bonus rounds. There are some 120 KB for them; more room: song 8000 as notes (some 236 KB), the sound images packed
    each over the one before (19 KB).
 2. A run on a console.
 3. What Not as the arcade lists.

@@ -4,7 +4,8 @@
    SCENES has a line a scene: reel first last window text_dx flags (window: the arcade's x of the screen's left side; flags: 1
    the sprites are in the text's layer, 2 its long lines of text are set closer, 4 a picture stays 4 frames
    at least, 8 what is in front scrolls with A,
-   16 without the arcade's credits, 32 what moves in front, sprites alone, is carried by its layer's scroll). BASE: where OUT.bin is for the console.
+   16 without the arcade's credits, 32 what moves in front, sprites alone, is carried by its layer's scroll, 64 Marge's:
+   'bring_in'). BASE: where OUT.bin is for the console.
 
    The console's first layer is what is in front (the arcade's B and the sprites before it), the second what is behind (A and
    the sprites behind B), each scrolling as the arcade's does; the third, of 4 colours, the text. A picture's new tiles go to
@@ -13,7 +14,7 @@
    off. A palette's colours are the arcade's pens, so that its fades are the console's too.
 
    A record (main.s's play_reel), a vertical blank: byte the frames it stays, byte flags (80 the screen is off, 10 nothing but its
-   frames, 20 the end), word a sound, words the scrolls of the first layer and of the second (x, y), the palette's place
+   frames, 20 the end, 08 the second layer's lines are torn apart: reel.s's table), word a sound, words the scrolls of the first layer and of the second (x, y), the palette's place
    in the ring (0: the same), the next record's, word its copies; each copy: words video RAM, place, bank and 2115 (80, or 81:
    down a column), bytes. The records are packed (packer). */
 #include "layers.h"
@@ -36,7 +37,7 @@ struct plane_info { int slots, first_slot, words, tile_base, map, map_columns; }
 constexpr plane_info PLANES[3] = { { 512, 0, 16, 0x0000, 0x6000, 64 }, { 1024, 0, 16, 0x2000, 0x6800, 64 }, { 384, 128, 8, 0x7000, 0x7000, 32 } };
 
 struct scene { std::string reel; int first, last, window, text_dx, flags; };
-struct picture { frame_head head; vector<uint16_t> pixels[3]; int x[3], y[3]; };
+struct picture { frame_head head; vector<uint16_t> pixels[3], far; int x[3], y[3]; };      /* far: A's, half a map away, when its lines are torn apart */
 using tile = std::array<uint8_t, 64>;       /* pens of the tile's palette, 0 seen through */
 struct run { int video; uint32_t from; int bytes, down = 0; };
 
@@ -106,7 +107,7 @@ struct records
 	void add(int stay, int flags, int sound, const picture *p, uint32_t palette, const vector<run> &runs)
 	{
 		while (stay > 255) { /* (a record is a blank and those it stays) */ vector<uint8_t> r = { 255, 0 }; for (int i = 0; i < 8; i++) word(r, 0); r[1] = 0x10; all.push_back(r); stay -= 256; }
-		vector<uint8_t> r = { (uint8_t)stay, (uint8_t)flags }; word(r, sound);
+		vector<uint8_t> r = { (uint8_t)stay, (uint8_t)(flags | (p && p->head.lines ? 8 : 0)) }; word(r, sound);
 		for (int i = 0; i < 2; i++) { word(r, p ? p->x[i] : 0); word(r, p ? p->y[i] - 1 : 0); }
 		word(r, (int)palette); word(r, 0); word(r, (int)runs.size());
 		for (const run &c : runs) { word(r, c.video); word(r, (int)c.from); word(r, c.down ? 0x8140 : 0x8040); word(r, c.bytes); }
@@ -145,9 +146,10 @@ struct palettes
 };
 static palettes share(const vector<picture> &pictures, const vector<int> &planes, int count, int size, const char *name)
 {
-	palettes p; p.of.resize(2048); std::map<vector<int>, int> known; vector<vector<int>> track; vector<bool> used(2048);
-	for (auto &q : pictures) for (int plane : planes) for (int pen : q.pixels[plane]) if (pen != NONE) used[pen & 2047] = true;
-	for (int pen = 0; pen < 2048; pen++) if (used[pen])
+	palettes p; p.of.resize(4096); std::map<vector<int>, int> known; vector<vector<int>> track; vector<bool> used(4096);
+	for (auto &q : pictures) for (int plane : planes) for (int pen : q.pixels[plane]) if (pen != NONE) used[pen & 4095] = true;
+	for (auto &q : pictures) for (int pen : q.far) if (planes[0] != 2 && pen != NONE) used[pen & 4095] = true;
+	for (int pen = 0; pen < 4096; pen++) if (used[pen])
 	{
 		vector<int> t; for (auto &q : pictures) t.push_back(q.head.palette[pen]);
 		auto [at, fresh] = known.emplace(t, (int)track.size()); if (fresh) { track.push_back(t); p.pen.push_back(pen); } p.of[pen] = at->second;
@@ -158,7 +160,12 @@ static palettes share(const vector<picture> &pictures, const vector<int> &planes
 	{
 		std::set<int> own; int last = -1;
 		for (int j = std::max(y, 0); j < std::min(y + 8, H); j++) for (int i = std::max(x, 0); i < std::min(x + 8, W); i++)
-			if (int pen = q.pixels[plane][j * W + i]; pen != NONE && pen != last) { last = pen; own.insert(p.of[pen & 2047]); }
+			if (int pen = q.pixels[plane][j * W + i]; pen != NONE && pen != last) { last = pen; own.insert(p.of[pen & 4095]); }
+		if (!own.empty()) sets[own]++;
+	}
+	for (auto &q : pictures) if (planes[0] != 2 && !q.far.empty()) for (int y = 0; y < H; y += 8) for (int x = 0; x < W; x += 8)
+	{
+		std::set<int> own; for (int j = y; j < y + 8; j++) for (int i = x; i < x + 8; i++) if (int pen = q.far[j * W + i]; pen != NONE) own.insert(p.of[pen & 4095]);
 		if (!own.empty()) sets[own]++;
 	}
 	int joined = 0; const int limit = size == 3 ? 400 : 4000;
@@ -192,8 +199,33 @@ static palettes share(const vector<picture> &pictures, const vector<int> &planes
 	}
 }
 
+/* Marge's screen is as wide as the arcade's: her bubble, at its left, goes a little to the right, over her hair, and the two names to the left */
+static void bring_in(uint16_t *a, const uint16_t *palette)
+{
+	constexpr int SEED_X = 74, SEED_Y = 8, HAIR_X = 50, HAIR_Y = 44, RIGHT = 16, UP = 2, LEFT = 11, NAMES_X = 183, NAMES_Y = 119;
+	static uint16_t was[320 * 224]; memcpy(was, a, sizeof(was));
+	/* the bubble: the white there, what is inside it, and its outline */
+	const uint16_t white = was[SEED_Y * 320 + SEED_X]; const int colour = white == NONE ? 0 : palette[white & 4095];
+	if ((colour & 31) * 3 > (colour >> 10 & 31) * 2 && (colour >> 5 & 31) * 3 > (colour >> 10 & 31) * 2)
+	{
+		constexpr int BW = 100, BH = 48; static uint8_t in[BH][BW]; memset(in, 0, sizeof(in)); vector<std::pair<int, int>> next = { { SEED_X, SEED_Y } };
+		auto flood = [&](int mark, auto may) { while (!next.empty()) { auto [x, y] = next.back(); next.pop_back(); if (x < 0 || y < 0 || x >= BW || y >= BH || in[y][x] || !may(x, y)) continue; in[y][x] = (uint8_t)mark; next.insert(next.end(), { { x + 1, y }, { x - 1, y }, { x, y + 1 }, { x, y - 1 } }); } };
+		flood(1, [&](int x, int y) { return was[y * 320 + x] == white; });
+		next = { { 0, BH - 1 } }; flood(2, [&](int, int) { return true; });
+		auto own = [&](int x, int y) { return x >= 0 && y >= 0 && x < BW && y < BH && in[y][x] != 2; };
+		auto near = [&](int x, int y) { for (int j = -1; j < 2; j++) for (int i = -1; i < 2; i++) if (own(x + i, y + j)) return true; return false; };
+		const uint16_t hair = was[HAIR_Y * 320 + HAIR_X];
+		for (int y = 0; y < BH; y++) for (int x = 0; x < BW; x++) if (near(x, y)) a[y * 320 + x] = hair;
+		for (int y = 0; y < BH; y++) for (int x = 0; x < BW; x++) if (near(x, y) && y >= UP) a[(y - UP) * 320 + x + RIGHT] = was[y * 320 + x];
+	}
+	const uint16_t ground = was[2 * 320 + 296];
+	for (int y = 0; y < NAMES_Y; y++) for (int x = NAMES_X; x < 304; x++) if (was[y * 320 + x] != ground) a[y * 320 + x] = ground;
+	for (int y = 0; y < NAMES_Y; y++) for (int x = NAMES_X; x < 304; x++) if (was[y * 320 + x] != ground) a[y * 320 + x - LEFT] = was[y * 320 + x];
+}
+
 static picture take(const frame_head &head, uint16_t (*in)[320 * 224], const uint8_t *behind, const scene &s, int (&held)[2])
 {
+	if (s.flags & 64) bring_in(in[1], head.palette);
 	picture p; p.head = head; for (auto &v : p.pixels) v.assign(W * H, NONE);
 	bool front = false; for (int y = 0; y < H && !front; y++) for (int x = 0; x < W; x++) if (in[2][y * 320 + s.window + x] != NONE) { front = true; break; }
 	for (int i = 0; i < 2; i++)
@@ -216,6 +248,7 @@ static picture take(const frame_head &head, uint16_t (*in)[320 * 224], const uin
 		}
 		p.pixels[0][to] = b; p.pixels[1][to] = a;
 	}
+	if (head.lines) { p.far.resize(W * H); for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) p.far[y * W + x] = in[4][y * 320 + s.window + x]; }
 	if (s.flags & 32 && !front)
 	{
 		/* only sprites in front: the layer's scroll carries them, so that one that moves is the same tiles */
@@ -269,14 +302,17 @@ static bool prepare(video &v, const picture &q, const palettes *pal, plan &out, 
 		const plane_info &info = PLANES[i]; video::pool &pool = v.p[i]; const palettes &own = pal[i == 2]; const int planes = i == 2 ? 2 : 4;
 		struct cell { int at, palette; vector<uint8_t> data; }; vector<cell> cells;
 		const int sx = q.x[i], sy = q.y[i];
-		for (int r = 0; r <= H / 8; r++) for (int c = 0; c <= W / 8; c++)
+		const bool torn = i == 1 && !q.far.empty();
+		for (int half = 0; half <= torn; half++) for (int r = 0; r <= H / 8; r++) for (int c = 0; c <= W / 8; c++)
 		{
+			const vector<uint16_t> &from = half ? q.far : q.pixels[i];
 			const int x0 = 8 * c - (sx & 7), y0 = 8 * r - (sy & 7); if (x0 >= W || y0 >= H) continue;
+			if (torn && (sx & 7 || sy & 7)) { fprintf(stderr, "torn lines that are not at a tile\n"); exit(1); }
 			tile t{}; std::set<int> used;
-			for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) { const int px = x0 + x, py = y0 + y; if (px < 0 || py < 0 || px >= W || py >= H) continue; const int pen = q.pixels[i][py * W + px]; if (pen != NONE) used.insert(own.of[pen & 2047]); }
+			for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) { const int px = x0 + x, py = y0 + y; if (px < 0 || py < 0 || px >= W || py >= H) continue; const int pen = from[py * W + px]; if (pen != NONE) used.insert(own.of[pen & 4095]); }
 			int which = 0; if (!used.empty()) for (which = 0; which < (int)own.held.size(); which++) if (std::includes(own.held[which].begin(), own.held[which].end(), used.begin(), used.end())) break;
-			for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) { const int px = x0 + x, py = y0 + y; if (px < 0 || py < 0 || px >= W || py >= H) continue; const int pen = q.pixels[i][py * W + px]; if (pen != NONE) t[8 * y + x] = (uint8_t)(1 + (std::find(own.held[which].begin(), own.held[which].end(), own.of[pen & 2047]) - own.held[which].begin())); }
-			const int column = ((sx >> 3) + c) & (info.map_columns - 1), line = ((sy >> 3) + r) & 31;
+			for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) { const int px = x0 + x, py = y0 + y; if (px < 0 || py < 0 || px >= W || py >= H) continue; const int pen = from[py * W + px]; if (pen != NONE) t[8 * y + x] = (uint8_t)(1 + (std::find(own.held[which].begin(), own.held[which].end(), own.of[pen & 4095]) - own.held[which].begin())); }
+			const int column = ((sx >> 3) + c + 32 * half) & (info.map_columns - 1), line = ((sy >> 3) + r) & 31;
 			cells.push_back({ (column >> 5) * 1024 + line * 32 + (column & 31), which, planar(t, planes) });
 		}
 		/* those it has stay; the new ones take the places longest without use, together where they can */
@@ -378,7 +414,7 @@ static void encode(records &rec, const scene &s, vector<picture> &pictures)
 	while (at + 1 < n)
 	{
 		/* the next that is not the same */
-		int next = at + 1; auto same = [&](int k) { const picture &a = pictures[at], &b = pictures[k]; for (int i = 0; i < 3; i++) if (a.x[i] != b.x[i] || a.y[i] != b.y[i] || a.pixels[i] != b.pixels[i]) return false; return colours_at(b, pal) == colours && !b.head.sound_count; };
+		int next = at + 1; auto same = [&](int k) { const picture &a = pictures[at], &b = pictures[k]; for (int i = 0; i < 3; i++) if (a.x[i] != b.x[i] || a.y[i] != b.y[i] || a.pixels[i] != b.pixels[i]) return false; if (a.far != b.far) return false; return colours_at(b, pal) == colours && !b.head.sound_count; };
 		while (next < n && same(next)) next++;
 		if (s.flags & 4 && next < n) next = std::min(n - 1, std::max(next, at + 4));
 		if (next == n) { rec.add(n - at - 2 < 0 ? 0 : n - at - 2, 0, next_sound(), &pictures[at], 0, {}); break; }
@@ -395,7 +431,7 @@ static void encode(records &rec, const scene &s, vector<picture> &pictures)
 			{
 				/* another picture altogether: with the screen off, as a scene's first */
 				v = video(); plan w; if (!prepare(v, pictures[next], pal, w, true)) { fprintf(stderr, "%s: frame %d: too many tiles\n", name.c_str(), s.first + next); exit(1); }
-				put(w); vector<run> runs = w.tiles; runs.insert(runs.end(), w.maps.begin(), w.maps.end()); sound_until(next, next);
+				put(w); vector<run> runs = w.tiles; runs.insert(runs.end(), w.maps.begin(), w.maps.end()); sound_until(at + 1, next);
 				rec.add(0, 0x80, next_sound(), &pictures[next], palette(pictures[next]), runs); shown(v); at = next; changes++; cuts++; break;
 			}
 			bool good = maps <= BUDGET; int b = 0;
@@ -408,7 +444,7 @@ static void encode(records &rec, const scene &s, vector<picture> &pictures)
 				if (bytes == r.bytes) left.erase(left.begin()); else { r.video += bytes / 2; r.bytes -= bytes; data.erase(data.begin(), data.begin() + bytes); }
 			}
 			if (!good) { if (blanks > 40) { fprintf(stderr, "%s: a picture of more than 40 blanks\n", name.c_str()); exit(1); } continue; }
-			v = tried; sound_until(next, to); changes++; slowest = std::max(slowest, blanks);
+			v = tried; sound_until(at + 1, to); changes++; slowest = std::max(slowest, blanks);
 			for (int k = 0; k < blanks; k++)
 			{
 				vector<run> runs; for (auto &[r, data] : given[k]) { r.from = place(data); runs.push_back(r); }
@@ -431,9 +467,9 @@ int main(int argc, char **argv)
 	g_base = (uint32_t)strtoul(argv[2], NULL, 16); 
 	/* the data begins where the cartridge has room, in the middle of a bank */
 	const size_t skipped = g_base & 0xFFFF; g_base -= (uint32_t)skipped; g_out.resize(skipped, 0xFF); if (argc > 5) g_preview = argv[5];
-	static uint16_t in[4][320 * 224]; static uint8_t behind[320 * 224]; frame_head head; size_t at = 0; vector<picture> pictures; std::map<std::string, records> reels; vector<std::string> names; int held[2] = { 0, 0 };
+	static uint16_t in[5][320 * 224]; static uint8_t behind[320 * 224]; frame_head head; size_t at = 0; vector<picture> pictures; std::map<std::string, records> reels; vector<std::string> names; int held[2] = { 0, 0 };
 	vector<int> between; std::map<std::string, uint32_t> begins;
-	while (at < scenes.size() && fread(&head, sizeof(head), 1, stdin) == 1 && fread(in, sizeof(in), 1, stdin) == 1 && fread(behind, sizeof(behind), 1, stdin) == 1)
+	while (at < scenes.size() && fread(&head, sizeof(head), 1, stdin) == 1 && fread(in, sizeof(in[0]), 4, stdin) == 4 && fread(behind, sizeof(behind), 1, stdin) == 1 && (!head.lines || fread(in[4], sizeof(in[4]), 1, stdin) == 1))
 	{
 		const scene &s = scenes[at]; if ((int)head.number < s.first)
 		{

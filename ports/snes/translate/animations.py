@@ -75,6 +75,8 @@ LATER = {
 OWN = {0x80: {4}, 0x81: {4, 5}, 0x90: {7, 11}, 0x97: {9}}
 if STAGE > 2:
     SETS = {f"c{character:02x}": (character, OWN.get(character), range(0x80)) for character in sorted({*EVERYWHERE, *LATER[STAGE]})}
+    if STAGE == 4:
+        SETS["c9c"] = (0x9C, None, {0x0A})      # a goon's bomb as it explodes (Smithers', who isn't there)
 
 # the select screen's faces, by character, and the players' hands: the console shows them itself (select.s)
 SELECT = {

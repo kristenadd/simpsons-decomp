@@ -29,6 +29,8 @@ reel_over:      .res 2
 reel_tick:      .res 2
 reel_taken:     .res 2          ; the records done
 reel_late:      .res 2          ; the blanks a record was not there yet
+reel_lines:     .res 2          ; not 0: the second layer's lines are torn apart, from another place of torn_lines on in each picture
+reel_torn:      .res 8          ; the HDMA's: 112 lines and 112 lines, and where their scrolls are
 reel_sound:     .res 2
 start_held:     .res 2
 start_mask:     .res 2          ; the buttons that count as it
@@ -121,6 +123,21 @@ play_reel:
     stz reel_stay
     stz reel_over
     stz reel_sound
+    stz reel_lines
+    ; the HDMA 4: the second layer's scroll, line by line
+    lda #112 | $80 | (112 | $80) << 8
+    sta reel_torn
+    sta reel_torn + 2
+    stz reel_torn + 6
+    lda #$0F42
+    sta $4340
+    lda #.loword(reel_torn)
+    sta $4342
+    lda #^torn_lines << 8
+    sta $4346
+    BYTE_A
+    stz $4344
+    WORD_A
 :   jsr sound_pump
     lda REEL_READY
     beq :-
@@ -279,7 +296,9 @@ reel_nmi:
     bit #$1000
     beq :+
     jmp @next
-:   BYTE_A
+:   and #$0800
+    sta reel_lines
+    BYTE_A
     lda #$80
     sta $2100
     bit reel_head + 1
@@ -372,11 +391,52 @@ reel_nmi:
     WORD_A
     jmp nmi_done
 @lit:
+    lda reel_lines
+    beq :+
+    lda reel_tick               ; from where on: the frame's number times 157
     BYTE_A
+    sta $4202
+    lda #157
+    sta $4203
+    WORD_A
+    nop
+    nop
+    nop
+    lda $4216
+    and #$00FF
+    asl
+    clc
+    adc #.loword(torn_lines)
+    sta reel_torn + 1
+    adc #2 * 112
+    sta reel_torn + 4
+    lda #$0010
+:   BYTE_A
+    sta $420C
     lda #$0F
     sta $2100
     WORD_A
     jmp nmi_done
+; the arcade's scrolls as the television is tuned, a line's each: round and round
+torn_lines:
+.repeat 2
+    .word 274, 18, 276, 20, 273, 13, 270, 16, 275, 11, 267, 16, 267, 12, 267, 18
+    .word 275, 16, 271, 11, 274, 10, 277, 20, 275, 21, 274, 20, 267, 22, 274, 22
+    .word 276, 13, 278, 15, 274, 21, 272, 11, 276, 19, 269, 11, 268, 20, 269, 13
+    .word 277, 11, 272, 19, 275, 19, 266, 15, 277, 16, 276, 15, 269, 17, 276, 17
+    .word 277, 22, 267, 10, 276, 16, 273, 19, 278, 14, 270, 19, 270, 15, 270, 21
+    .word 278, 19, 274, 14, 277, 14, 268, 11, 266, 11, 278, 10, 271, 12, 278, 13
+    .word 266, 17, 268, 18, 278, 11, 275, 15, 266, 22, 272, 14, 272, 10, 272, 17
+    .word 267, 14, 276, 9, 278, 22, 269, 19, 267, 20, 266, 18, 272, 21, 266, 21
+    .word 268, 12, 270, 14, 266, 19, 277, 10, 268, 17, 273, 22, 273, 18, 274, 12
+    .word 268, 22, 277, 18, 267, 17, 271, 14, 269, 15, 268, 13, 274, 16, 268, 16
+    .word 269, 20, 271, 22, 268, 14, 278, 18, 270, 12, 275, 17, 275, 13, 275, 20
+    .word 270, 18, 266, 13, 269, 12, 272, 22, 271, 10, 269, 21, 276, 11, 270, 11
+    .word 271, 15, 273, 17, 270, 10, 267, 13, 271, 20, 277, 12, 276, 21, 277, 15
+    .word 272, 13, 267, 21, 270, 20, 274, 17, 272, 18, 271, 16, 277, 19, 271, 19
+    .word 273, 10, 275, 12, 271, 18, 268, 21, 273, 15, 278, 20, 278, 17, 266, 10
+    .word 273, 21, 269, 16, 272, 15, 276, 12, 274, 13, 273, 12, 266, 14, 273, 14
+.endrepeat
 
 ; ---- the SA-1's part (JOB_REEL): reel.cpp's packer, back to the reel. Copied to its own RAM, where the banks are written into it
 REEL_NEED = $00                 ; (the arcade's page, which nothing uses meanwhile)

@@ -1,7 +1,7 @@
 # reel.cpp's scenes, of tests/controls/simpsons2p/story_untouched.txt: the reel, its first and last frame, the arcade's x of the
 # screen's left side (16 to 48), how far the text moves, 1 the sprites with the text and 2 long lines of text set closer,
 # 4 four frames a picture at least, 8 what is in front scrolls with A, 16 without the arcade's credits, 32 what is in front
-# is sprites alone and moves: its layer scrolls with it
+# is sprites alone and moves: its layer scrolls with it, 64 Marge's: her bubble and the names are brought in from the sides
 story 1671 1748 32 0 32
 story 1755 2142 32 0 32
 story 2146 2380 32 0 0
@@ -15,10 +15,10 @@ family 988 1211 16 0 0
 family 1214 1677 32 0 8
 family 1679 1870 48 0 0
 family 1873 2056 32 0 0
-family 2058 2281 36 -10 0
+family 2058 2281 34 -15 64
 family 2284 2439 32 0 0
 family 2441 2568 32 0 0
 title 3981 4492 32 0 3
-ranking 4496 5201 32 0 4
+ranking 4496 5201 32 0 0
 # and of one_player_lisa.txt: the title with PRESS START
 start 708 754 32 0 19

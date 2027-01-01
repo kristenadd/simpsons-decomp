@@ -404,7 +404,7 @@ int main(int argc, char **argv)
 		if (ram[object[0] + 0x60] >= 2 && ram[object[0] + 0x64] == 0x0E) sparks++;
 		if (ram[object[1] + 0x60] >= 2 && ram[object[1] + 0x64] == 0x0E) sparks++;
 		uint8_t line[256] = { 0 }; int used = 0, widest = 0;
-		for (uint32_t i = 0; i < 512; i += 4) if (wram[at_oam + i + 1] < 224 || wram[at_oam + i + 1] > 240) { used++; for (int k = 0; k < 16; k++) line[(uint8_t)(wram[at_oam + i + 1] + k)]++; }
+		for (uint32_t i = 0; i < 512; i += 4) if (at_place(at_oam + i + 1)[0] < 224 || at_place(at_oam + i + 1)[0] > 240) { used++; for (int k = 0; k < 16; k++) line[(uint8_t)(at_place(at_oam + i + 1)[0] + k)]++; }
 		for (int i = 0; i < 224; i++) if (line[i] > widest) widest = line[i];
 		if (used > sprites) sprites = used;
 		if (widest > across) across = widest;
@@ -433,7 +433,7 @@ int main(int argc, char **argv)
 		{
 			for (uint32_t i = 0; i < 66; i += 2) if (word(at_wanted + i) || word(at_shown + i))
 				printf("object %u: frame %02X:%04X shown %04X x %d y %d depth %04X\n", i / 2, at_place(symbol(symbols, "slot_wanted_bank") + i)[0], word(at_wanted + i), word(at_shown + i), (int16_t)word(at_x + i), (int16_t)word(at_y + i), word(symbol(symbols, "slot_depth") + i));
-			for (uint32_t i = 0; i < 512; i += 4) if (wram[at_oam + i + 1] != 0xF0) printf("%u: %d %d %04X%s", i / 4, wram[at_oam + i], wram[at_oam + i + 1], word(at_oam + i + 2), i % 24 == 20 ? "\n" : "; ");
+			for (uint32_t i = 0; i < 512; i += 4) if (at_place(at_oam + i + 1)[0] != 0xF0) printf("%u: %d %d %04X%s", i / 4, at_place(at_oam + i)[0], at_place(at_oam + i + 1)[0], word(at_oam + i + 2), i % 24 == 20 ? "\n" : "; ");
 			printf("\n");
 		}
 		if (trace) printf("%ld pads %04X %04X | H %02X st%02X an%02X x%d y%d z%d v%d | B %02X st%02X an%02X x%d y%d z%d v%d | G %02X st%02X an%02X x%d y%d z%d v%d | cam %d work %llu\n", frame, pad[0], pad[1],

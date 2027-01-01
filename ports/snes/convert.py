@@ -70,6 +70,9 @@ KEEP_FROM = [1 << 16]       # the tiles of the columns from this one on keep the
 LAST_COLUMN = 173           # the first column the camera's last place shows: there the last of the 7 is the picture's
 # that hangs over the street (the boss's lights, the balloon)
 MAX_CELLS = 64
+# (character, a frame's place): where the part of it begins that the screen ever shows. Krusty's balloon, which leaves with Smithers as
+# stage 2 begins: its top is always above the screen, and all of it would be more cells than a frame can have
+ABOVE = {(0x0F, 0x725A): -94}
 OPENING_FRAME = 1796        # of ports/snes/start.txt: stage 1's opening has just begun (the arcade's RAM, build.py)
 PLAY_FRAME = 2142           # of tests/controls/simpsons2p/stage1.txt: the play's palettes
 BOSS_FRAME, END_FRAME = 7400, 10900     # and the boss's, and the closing scene's
@@ -86,7 +89,7 @@ SPAWNS_FROM = 0x65CD        # the stage's list, in the bank 27's window (its RAM
 # fire station's shutter too, so that who is behind them can be drawn between the layers
 CAR, SHUTTER, LIGHTS, BALLOON = (0x0F, 0x00), (0x0F, 0x17), (0x0F, 0x11), (0x0F, 0x12)
 STREET_SCENERY = (*range(0x06, 0x11), 0x14, 0x15)        # (the doors and fences, animations of the character 0F)
-CAR_AT = 975, 218           # on the street, as the stage's list puts it
+CAR_AT = 975, 226           # on the street, as the stage's list puts it
 SHUTTER_COLUMNS, SHUTTER_ROWS = range(130, 150), range(1, 17)
 STAGE = translate.STAGE
 MIRRORED = STAGE > 4            # a layer's tile and its mirror picture are one; MIRROR: added to a palette's number, it is map_word's bit
@@ -541,6 +544,8 @@ def shadows(cartridge, region, sprites):
     unique, lines, names = {}, ["; the shadows (shadow_sprites)"], []
     for number, (size, code) in enumerate(SHADOWS):
         (_, pixels), = draw_frame([(code, 0, size, 0, 0)], region).items()
+        # (the arcade draws them again upside down)
+        pixels |= {(x, -1 - y): colour for (x, y), colour in pixels.items()}
         # each is symmetrical and no more than 16 lines: its left half's cells, then the same turned
         (left, right), top = (edge(x for x, _ in pixels) for edge in (min, max)), min(y for _, y in pixels)
         cells = []
@@ -589,6 +594,8 @@ def character_frames(job):
         if own:
             sprites = [sprite for sprite in sprites if sprite[1] & 0x1F in own]
         pixels = draw_frame(sprites, region)
+        if (character, place) in ABOVE:
+            pixels = {palette: {at: pen for at, pen in its.items() if at[1] >= ABOVE[character, place]} for palette, its in pixels.items()}
         if pixels and (max(pixels) > 15 or len(pixels) > stages.FRAME_PALETTES):
             pixels = {}         # (what follows a list of animations, taken for one)
         found.append((place, pixels))
@@ -841,10 +848,13 @@ def status_bars(cartridge, tiles, sprites):
         owns.append(alone.cell("text", left + column, row)[y][x] & 0x7FFF)
         boxes.append({(8 * column + x, 8 * (row - HUD_ROWS[0]) + y): colour for row in HUD_ROWS for column in range(FACE // 8)
                       for y, line in enumerate(alone.cell("text", left + column, row)) for x, colour in enumerate(line)})
-    # what is not the box's colour nor in all four is the head
+    # what is not the box's colour nor in all four is the head, and of what is in all four the skin (the box's line is black and white)
+    def grey(colour):
+        return len({colour >> shift & 0x1F for shift in (0, 5, 10)}) == 1
     heads = [{place: colour & 0x7FFF for place, colour in box.items()
-              if colour and colour != OPAQUE | own and any(other[place] != colour for other in boxes)}
+              if colour and colour != OPAQUE | own and (not grey(colour) or any(other[place] != colour for other in boxes))}
              for box, own in zip(boxes, owns)]
+    print("in the heads:", ", ".join(f"{len(head)} places" for head in heads))
     for name, (left, width, own) in HUD_PARTS.items():
         for row in HUD_ROWS:
             for column in range(width):
@@ -981,7 +991,7 @@ def title(cartridge, image, tiles, places):
                 x, y, z = (int.from_bytes(ram[at + field:at + field + 2], "big") for field in (0x0C, 0x11, 0x16))
                 place, home = places(name, shown)
                 found.append(words([place, home | (0x2000 if ram[at + 9] & 0x20 else 0x3000), x - 96 & 0xFFFF,
-                                    368 - y - z - TITLE_UP & 0xFFFF]))
+                                    376 - y - z & 0xFFFF]))
         steps += b"".join((found + [bytes(8)] * 2)[:2])
     cartridge.name("title_steps", steps)
     return lines + [f"TITLE_STEPS = {len(TITLE_FRAMES)}"]
@@ -1089,7 +1099,7 @@ def story(cartridge, region, image, places, hud_tiles):
             side = side if side & 0x20 else side | 0x30     # (and in the low digit:)
             if ram[at + 9] & 0x80:          # all its sprites have this palette: story.s's, one more
                 side |= (ram[at + 9] & 0xF) + 1
-            shown[at] = (368 - y + camera_y - TITLE_UP, place, home, side, x + camera_x - 64, z)
+            shown[at] = (376 - y + camera_y, place, home, side, x + camera_x - 64, z)
         wanted = tuple((depth, place, home, side, x, depth - z) for depth, place, home, side, x, z in shown.values())
         if wanted not in kept:
             kept[wanted], pixels, cells = within_limits(made_frames, wanted)
@@ -1111,7 +1121,7 @@ def story(cartridge, region, image, places, hud_tiles):
     bank, _, _, counts, _ = animations.read(image, "scenery")
     shown = shown_frame(image, bank, 0x0F, post[5] & 0x7F, post[7])
     x, y, z = (int.from_bytes(post[field:field + 2], "big") for field in (0x0C, 0x11, 0x16))
-    left, top = x - 96, 368 - y - z - TITLE_UP - HUD_Y
+    left, top = x - 96, 376 - y - z - HUD_Y
     pixels = {(left + px, top + py): colours[16 * palette + pen]
               for palette, own in draw_frame(sprites_at(image, bank, shown, counts[shown]), region).items()
               for (px, py), pen in own.items()}
@@ -1153,7 +1163,6 @@ def story(cartridge, region, image, places, hud_tiles):
 
 NONE = -1
 HUD_Y = 4                   # (main.s)
-TITLE_UP = -8               # the arcade shows its map from its second row on, this from the first
 
 
 def shown_frame(image, bank, character, animation, step):
@@ -1801,7 +1810,7 @@ def views(cartridge, image, tiles):
                     place, home = sized[own * len(zooms) + size], sized_bank
             x, y, z = (int.from_bytes(ram[at + field:at + field + 2], "big") for field in (0x0C, 0x11, 0x16))
             side = ram[at + 9] & 0x60
-            step.append((place, home | (side if side & 0x20 else side | 0x30) << 8, x - 16 - 64 & 0xFFFF, 368 - y & 0xFFFF, z))
+            step.append((place, home | (side if side & 0x20 else side | 0x30) << 8, x - 16 - 64 & 0xFFFF, 376 - y & 0xFFFF, z))
         step = words([entry for own in (step + [(0,) * 5] * ROLL_OBJECTS)[:ROLL_OBJECTS] for entry in own])
         if step not in found:
             found[step] = len(data)

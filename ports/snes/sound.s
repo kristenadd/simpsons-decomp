@@ -27,6 +27,15 @@ SONG_BOSS     = $008D
 SONG_STAGE    = $0081
 SONG_BOSS     = $008F
 .endif
+SOUND_HUM     = $0034           ; the power plant's hall (3403)
+.ifdef MSU1
+; the optional cartridge's music, the arcade's own from files beside it (build.py --msu1, msu.py): the MSU-1's
+MSU_STATUS    = $2000           ; 40: it looks for the track, 08: there is none
+MSU_ID        = $2002           ; "S-MSU1"
+MSU_TRACK     = $2004
+MSU_VOLUME    = $2006
+MSU_CONTROL   = $2007           ; 1 play, 2 again and again
+.endif
 SONG_CONTINUE = $00A1
 SONG_OVER     = $0092
 SOUND_SILENCE = $0000
@@ -73,6 +82,14 @@ late_bank:      .res 2
 late_time:      .res 2          ; the frames until they do, + 1; 0 not asked for yet
 .endif
 sound_fade:     .res 2          ; not 0: the music is to fade out
+.ifdef MSU1
+msu_here:       .res 2          ; not 0: there is an MSU-1
+msu_asked:      .res 2          ; the command that is to be played
+msu_asked_by:   .res 2          ; the track's
+msu_wait:       .res 2          ; not 0: how it is to play once its track is found
+msu_missing:    .res 2          ; the last command that has no file: the console's own music plays it
+msu_fade:       .res 2          ; the frames until it is silent
+.endif
 music_next:     .res 2          ; the song after that, and the frames until then
 music_wait:     .res 2
 music_part:     .res 2          ; the song the stage is at
@@ -196,6 +213,9 @@ sound_boot:
     stz sound_fade
     stz music_next
     stz music_part
+.ifdef MSU1
+    jsr msu_begin
+.endif
 .ifdef LATE_SONG
     stz late_left
     stz late_time
@@ -296,6 +316,9 @@ sound_command:
 ; the sound's processor to its own loader again, without a sound: another stage's program begins with sound_boot
 sound_leave:
     .a16
+.ifdef MSU1
+    jsr msu_stop
+.endif
     BYTE_A
     lda #$07
     sta $2141
@@ -735,8 +758,17 @@ hold_level:
 play_sound:
     .a16
     sta sound_asked
+.ifdef MSU1
+    and #$00FF
+    sta msu_asked
+    lda sound_asked
+.endif
     cmp #SOUND_SILENCE
     bne :+
+.ifdef MSU1
+    jsr msu_stop
+    lda #SOUND_SILENCE
+.endif
     sta music_next
     sta st_kind + MUSIC
     sta st_left + MUSIC
@@ -812,9 +844,24 @@ play_sound:
     bra @start
 @music:
     ldy attract_on              ; (the attract's game has its effects alone, as the arcade's)
+.ifdef MSU1
+    bne @msu
+.else
     bne @no
+.endif
     ldy #MUSIC
     dec                         ; 1 notes, 2 samples
+.ifdef MSU1
+    jsr msu_play
+    bcc :+
+@msu:
+    rts
+:   jsr msu_stop
+    lda f:sound_table + 2,x
+    and #$00FF
+    dec
+    ldy #MUSIC
+.endif
     sta st_kind,y
     lda #$0001
     sta notes_flags
@@ -856,9 +903,110 @@ play_sound:
 @no:
     rts
 
+.ifdef MSU1
+; is there one?
+msu_begin:
+    .a16
+    stz msu_here
+    lda MSU_ID
+    cmp #$2D53                  ; S-
+    bne :+
+    lda MSU_ID + 2
+    cmp #$534D                  ; MS
+    bne :+
+    lda MSU_ID + 4
+    cmp #$3155                  ; U1
+    bne :+
+    inc msu_here
+:   stz msu_missing
+    ; and on
+msu_stop:
+    .a16
+    stz msu_wait
+    stz msu_fade
+    lda msu_here
+    beq :+
+    BYTE_A
+    stz MSU_VOLUME
+    stz MSU_CONTROL
+    WORD_A
+:   rts
+; the music msu_asked, A 1 a song, 2 a tune that ends: C, the MSU-1 plays it. X stays
+msu_play:
+    .a16
+    pha
+    lda msu_here
+    beq @not
+    lda msu_asked
+    cmp msu_missing
+    beq @not
+    jsr msu_stop
+    lda msu_asked
+    sta msu_asked_by
+    sta MSU_TRACK
+    pla
+    eor #$0003                  ; (3 again and again, 1 once)
+    ora #$0001
+    sta msu_wait
+    ; the console's own is silent
+    lda #$0000
+    sta music_next
+    sta sound_fade
+    sta st_kind + MUSIC
+    sta st_left + MUSIC
+    sta st_turn + MUSIC
+    lda #RESTART
+    sta st_state + MUSIC
+    sec
+    rts
+@not:
+    pla
+    clc
+    rts
+; the track is there: it begins; there is none: the console's own music; and what fades out
+msu_frame:
+    .a16
+    lda msu_wait
+    beq @fade
+    lda MSU_STATUS
+    bit #$0040
+    bne @done                   ; (it still looks for it)
+    bit #$0008
+    beq @play
+    lda msu_asked_by
+    sta msu_missing
+    stz msu_wait
+    jmp play_sound
+@play:
+    BYTE_A
+    lda #$FF
+    sta MSU_VOLUME
+    lda msu_wait
+    sta MSU_CONTROL
+    WORD_A
+    stz msu_wait
+@done:
+    rts
+@fade:
+    lda msu_fade
+    beq @done
+    dec msu_fade
+    bne :+
+    jmp msu_stop
+:   asl
+    asl
+    BYTE_A
+    sta MSU_VOLUME
+    WORD_A
+    rts
+.endif
+
 ; a frame of the sound: the arcade's commands of it (they are read once), what has ended, the song after a fade
 sound_frame:
     .a16
+.ifdef MSU1
+    jsr msu_frame
+.endif
     ldx #$0002
 :   lda st_time,x
     beq :+
@@ -928,7 +1076,18 @@ street_sound:
 :   asl
     tax
 .elseif STAGE = 8
-    lda stage_part              ; (nothing until the third; the fifth fades the fourth's out)
+    ldx #$0000
+    lda scene_number            ; (the yard has none)
+    beq @song
+    dec a
+    bne @songs
+    lda stage_part              ; (the first's is the machines' hum, an effect; nothing in the second; the fifth fades the fourth's out)
+    bne :+
+    ldx #SOUND_HUM
+    bra @song
+:
+@songs:
+    lda stage_part
     asl
     tax
     lda f:part_songs,x
@@ -984,6 +1143,9 @@ street_sound:
     lda #FADE_FRAMES
     sta music_wait
     inc sound_fade
+.ifdef MSU1
+    sta msu_fade
+.endif
     bra @same
 @now:
     txa

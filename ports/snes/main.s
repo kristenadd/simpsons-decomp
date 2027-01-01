@@ -72,13 +72,14 @@ HUD_Y         = 4           ; the status bars' first line
 FACES_OAM     = 4 * 8       ; the sprites' list, the faces' part
 SHUTTER_ROWS  = 16
 CAR_REACH     = 80          ; how far from its middle an object goes, at most
-SHUTTER_BOTTOM = 136        ; where the fire station's shutter ends on the street, closed
+SHUTTER_BOTTOM = 144        ; where the fire station's shutter ends on the street, closed
 ; what the SA-1 is asked for
 JOB_FRAME     = 1
 JOB_START     = 2
 JOB_GATHER    = 3
 JOB_REEL      = 4
 JOB_UNPACK    = 5
+JOB_TURNS     = 6
 ; The cartridge's blocks of a megabyte (pool.py): a stage's program is the first 32 KB of its own, which is at 00-1F and again at
 ; C0-CF; the blocks 1 to 3 are at 20-3F and 80-BF for all of them, and 4 to 6 at D0-FF. 2220 and 2222 say so: 80 and a block
 ; changes what is at 00-1F too
@@ -144,6 +145,8 @@ gathers:        .res 2      ; the bytes of GATHERS in use: the new frames' cells
 gather_to:      .res 2      ; where the next frame's go, in 'gathered'
 gather_bank:    .res 2      ; the SA-1's 'gathered', or this CPU's
 gathering:      .res 2      ; the SA-1 is at it
+turns_asked:    .res 2      ; this frame's turns_begin has been
+turning:        .res 2      ; the SA-1 is at the turns
 text_at:        .res 2
 camera_x_low:   .res 2      ; (and its x: stage 5)
 camera_y_low:   .res 2      ; the camera's y in 256ths, in the closing scene
@@ -173,7 +176,6 @@ over_wait:      .res 2      ; and the frames until the next
 fade_job:       .res 2      ; the NMI: 1 reads the layers' and the sprites' colours to 'faded', 2 writes them
 
 .bss
-oam:            .res 544
 ; the objects drawn, an entry (2 bytes) each
 slot_frame:     .res 2 * SLOTS      ; the frame its cells in the video RAM are of
 slot_frame_bank: .res 2 * SLOTS
@@ -195,11 +197,6 @@ hud_map:        .res 64 * 6         ; the status bars' rows of the map
 hang_table:     .res 16             ; the HDMA's: how the first layer scrolls, down the screen,
 hang_maps:      .res 8              ; and its map
 over_table:     .res 22             ; the HDMA's: palette 3's first two colours, the credits' and below them GAME OVER's
-near_top:       .res 2              ; the objects that reach up to the status bars, * 2: their sprites, from and to
-near_at:        .res 2
-near_end:       .res 2
-near_from:      .res 2 * SLOTS
-near_to:        .res 2 * SLOTS
 wait_code:      .res 16             ; wait_for_sa1, here so that it leaves the cartridge's ROM to the SA-1
 
 ; The sprites' cells are in the cartridge once each, whatever frames they are in: a frame has their numbers (convert.py's
@@ -246,6 +243,13 @@ slot_depth:     .res 2 * SLOTS      ; how near it is, 0 not on the screen
 sa1_pads:       .res 4              ; this frame's pads and camera
 sa1_camera_x:   .res 2
 sa1_camera_y:   .res 2
+oam:            .res 544            ; the sprites' list, as the console has it
+turns_end:      .res 2              ; take_turns's: the end of the sprites in it, and those that stay as they are, the faces
+turns_from:     .res 2
+turn_end:       .res 2
+turn_step:      .res 2              ; (its low byte: how far down the list this picture's begins, in 256ths; its high one: the lines)
+turn_left:      .res 256 + 16       ; how many more a line can have: the first 16, and in every other picture those at 256
+bar_lines       = turn_left + 32    ; and the lines of the faces, each, from 14 above the screen on: 128 is full
 
 .macro WIDE
     rep #$30
@@ -601,13 +605,13 @@ leave:
     jsr sound_leave
     ldx #LEAVE_CODE_BYTES - 2
 :   lda f:leave_code,x
-    sta oam,x
+    sta cells_queue,x       ; (in the console's own RAM)
     dex
     dex
     bpl :-
     plx
     pla
-    jmp oam
+    jmp cells_queue
 leave_code:
     sta $2220
     stx $2222
@@ -661,17 +665,22 @@ street_frame:
     jsr light
 .endif
 .endif
-    jsr status_bars
     jsr draw_objects
+    jsr turns_begin             ; (the SA-1 does it during what needs no sprites)
+    jsr status_bars
     jsr street_sound            ; and on to end_frame
 
 ; the frame is done: it is shown in the next vertical blank
 end_frame:
     .a16
-    lda gathering
+    lda turns_asked
+    bne :+
+    jsr turns_begin
+:   stz turns_asked
+    lda turning
     beq :+
     jsr wait_code
-    stz gathering
+    stz turning
 :
 .ifdef METER
     BYTE_A
@@ -687,6 +696,30 @@ end_frame:
 frame_wait:                     ; (play.c: the frame's work ends here)
     lda frame_ready
     bne :-
+    rts
+
+; the sprites that are too many on a line take turns: the SA-1 begins with it, when the cells are unpacked
+turns_begin:
+    .a16
+    inc turns_asked
+    lda gathering
+    beq :+
+    jsr wait_code
+    stz gathering
+:   lda oam_at
+    cmp #4 * TURN_MOST + 1
+    bcc @none
+    sta turns_end
+    lda SA1_JOB
+    bne @none                   ; (it begins the stage meanwhile, behind the title card)
+    lda faces_shown
+    beq :+
+    lda #FACES_OAM
+:   sta turns_from
+    lda #JOB_TURNS
+    sta SA1_JOB
+    sta turning
+@none:
     rts
 
 ; ---- the scenes ----
@@ -919,14 +952,7 @@ title_card:
     jsr screen_on
 @frame:
     jsr read_pads
-    lda title_at
-    cmp #30
-    bcc :+
-    lda pads
-    ora pads + 2
-    and #$1000
-    bne @done                   ; start: on with it
-:   ldx title_at
+    ldx title_at                ; (it can't be cut short, as the arcade's)
     ; the two objects' frames and places
     txa
     asl
@@ -1458,7 +1484,7 @@ move_camera:                    ; (a player's slot: 4 times its character)
     bcs :+
     lda slot_y,y
 :   sec
-    sbc #200
+    sbc #208
     bpl :+
     lda #$0000
 :
@@ -1937,7 +1963,6 @@ give_back:
 
 draw_objects:
     inc draw_count
-    stz near_top
     ; the ninth bits of the sprites' places
     ldx #$001E
 :   stz oam + $200,x
@@ -2057,21 +2082,6 @@ draw_objects:
     inx
     inx
     bra :-
-:   lda camera_x
-.if LATER
-    clc
-    adc #256
-    cmp SC_LAST
-.else
-    cmp #CAMERA_LAST - 256      ; (the clouds begin there)
-.endif
-    bcc :+
-.if STAGE = 7
-    lda stage_phase
-    cmp #PHASE_ENDING
-    bcs :+                      ; (the curtain has nearly all the sprites there are, but 16 on a line with the faces)
-.endif
-    jsr spare_the_faces
 :   rts
 
 ; the shadows of those in the air, on the floor under them, after all the sprites
@@ -2141,103 +2151,6 @@ draw_shadows:
     dex
     bpl @object
     rts
-
-; where a line has more than 17 of these sprites the console leaves out the first ones: with the boss, the clouds and the
-; faces it would be a face. So the farthest go from the lines of the bars, once there are 13 besides the faces. What each
-; adds to the eight lines looked at is a digit of line_counts' words, from the row 15 above the screen on
-spare_the_faces:
-    .a16
-    lda faces_shown
-    bne :+
-    rts
-:
-    lda #$2222                  ; 13 more are F
-    sta work
-    sta drawn
-    ; the objects that reach there (draw_object)
-    stz near_at
-    stz near_end
-@object:
-    ldy near_at
-    cpy near_top
-    bcc :+
-    rts
-:
-    iny
-    iny
-    sty near_at
-    lda near_from - 2,y         ; (where some of an object's cells are beside the screen its end is in the next one)
-    cmp near_end
-    bcs :+
-    lda near_end
-:   tax
-    lda near_to - 2,y
-    cmp oam_at
-    bcc :+
-    lda oam_at
-:   sta near_end
-@cell:
-    cpx near_end
-    bcs @object
-    lda oam,x
-    cmp #(HUD_Y + 24) * 256     ; (most are below the bars)
-    bcc :+
-    cmp #$F100
-    bcs :+
-    inx
-    inx
-    inx
-    inx
-    bra @cell
-:   xba
-    clc
-    adc #15
-    and #$00FF
-    cmp #HUD_Y + 24 + 15
-    bcs @next
-    asl
-    tay
-    lda line_counts,y
-    clc
-    adc work
-    bcs @away
-    sta work_2
-    eor line_counts,y
-    eor work
-    and #$1110
-    bne @away
-    lda line_counts_2,y
-    clc
-    adc drawn
-    bcs @away
-    sta cells_left
-    eor line_counts_2,y
-    eor drawn
-    and #$1110
-    bne @away
-    lda work_2
-    sta work
-    lda cells_left
-    sta drawn
-@next:
-    inx
-    inx
-    inx
-    inx
-    bra @cell
-@away:
-    lda #$F0F0
-    sta oam,x
-    bra @next
-.macro LINE_COUNTS first, second, third, fourth     ; (a sprite is shown a line below its place)
-.repeat HUD_Y + 24 + 15, ROW
-    .word (ROW - 14 <= first && ROW > first) | (ROW - 14 <= second && ROW > second) << 4 | (ROW - 14 <= third && ROW > third) << 8 | (ROW - 14 <= fourth && ROW > fourth) << 12
-.endrepeat
-.endmacro
-line_counts:
-    LINE_COUNTS HUD_Y, HUD_Y + 4, HUD_Y + 7, HUD_Y + 10
-line_counts_2:
-    LINE_COUNTS HUD_Y + 13, HUD_Y + 16, HUD_Y + 20, HUD_Y + 24
 
 
 .code
@@ -2313,26 +2226,6 @@ draw_object:
     cmp cells_left
     bcs :+
     sta cells_left
-:
-    ; does it reach up to the bars? then spare_the_faces has to look at it
-    lda draw_y
-    clc
-    adc $000E,y
-    sec
-    sbc #HUD_Y + 24
-    bpl :+
-    ldx near_top
-    lda oam_at
-    sta near_from,x
-    lda cells_left
-    asl
-    asl
-    clc
-    adc oam_at
-    sta near_to,x
-    inx
-    inx
-    stx near_top
 :
     ldx oam_at
     jsr draw_cells
@@ -3281,6 +3174,14 @@ copy_cells:
     beq @run
     ldy #$2001
 @run:
+.if .not LATER
+    lda hang_shown              ; (and those of what hangs over the street, which has its tables too)
+    beq :+
+    tya
+    ora #$C000
+    tay
+:
+.endif
 .if STAGE = 2 || PICTURES
 .if STAGE = 2
     lda boss_shown              ; (and the boss's, whose table boss_lines has given)
@@ -3601,6 +3502,8 @@ sa1_start:
     beq @reel
     cmp #JOB_UNPACK
     beq @unpack
+    cmp #JOB_TURNS
+    beq @turns
     jsr start_fight
     bra @done
 @gather:
@@ -3612,6 +3515,9 @@ sa1_start:
     bra @done
 @reel:
     jsr unpack_reel
+    bra @done
+@turns:
+    jsr take_turns
     bra @done
 :   jsr update_fight
 @done:
@@ -3629,6 +3535,142 @@ gather_cells:
     jsr unpack_gathers
     pld
     rts
+
+; where a line has more than 17 sprites the console leaves out the first ones, and that would be the same ones as long as nobody moves.
+; So those that are too many are taken out here, from another one on in each picture: they take turns. A line in 16 is looked at, so
+; that each sprite is on one of them; in every other picture the lines halfway between those. The lines of the faces, which are the
+; first sprites of all, are counted one by one: none of them may have more than 13 besides
+TURN_MOST     = 17
+FACE_SPRITES  = 4               ; on a line, the two together
+FACE_LINES    = 24
+take_turns:
+    .a16
+    .i16
+    lda a:turn_step - ON_SA1
+    clc
+    adc #98                     ; (as far from all the ones before as it can be: 0.382)
+    eor #$0100
+    and #$01FF
+    sta a:turn_step - ON_SA1
+    and #$0100
+    tax
+    lda #TURN_MOST * $0101
+.repeat 8, N
+    sta a:turn_left + 2 * N - ON_SA1,x
+.endrepeat
+    ldx #14 + HUD_Y + FACE_LINES + 16 - 2
+:   stz a:bar_lines - ON_SA1,x
+    dex
+    dex
+    bpl :-
+    lda a:turns_from - ON_SA1
+    beq :+                      ; (no faces)
+    lda #(128 - TURN_MOST + FACE_SPRITES) * $0101
+.repeat FACE_LINES / 2, N
+    sta a:bar_lines + 14 + HUD_Y + 2 * N - ON_SA1
+.endrepeat
+:   ; the first: this many 256ths of them on
+    lda a:turns_end - ON_SA1
+    sta a:turn_end - ON_SA1
+    sec
+    sbc a:turns_from - ON_SA1
+    lsr
+    lsr
+    sta f:$2251                 ; (the SA-1's own multiplier: 2250 is 0)
+    lda a:turn_step - ON_SA1
+    and #$00FF
+    sta f:$2253
+    nop
+    nop
+    lda f:$2307
+    and #$00FF
+    asl
+    asl
+    clc
+    adc a:turns_from - ON_SA1
+    pha
+    tax
+    jsr @some
+    pla
+    sta a:turn_end - ON_SA1
+    ldx a:turns_from - ON_SA1
+@some:                          ; those from X to turn_end
+    phb
+    phk
+    plb
+    lda a:turn_step
+    BYTE_A
+    cpx a:turn_end
+    bcs @done
+@one:
+    lda a:oam + 1,x
+    cmp #HUD_Y + FACE_LINES - 1 ; (a sprite is shown a line below its place)
+    bcc @bars
+    cmp #<(HUD_Y - 16)
+    bcs @bars
+@fits:
+    tay
+    lda a:turn_rows,y
+    tay
+    lda a:turn_left,y
+    beq @away
+    dec a
+    sta a:turn_left,y
+    inx
+    inx
+    inx
+    inx
+    cpx a:turn_end
+    bcc @one
+@done:
+    WORD_A
+    plb
+    rts
+    .a8
+@away:
+    lda #$F0
+    sta a:oam + 1,x
+    inx
+    inx
+    inx
+    inx
+    cpx a:turn_end
+    bcc @one
+    bra @done
+@bars:                          ; its 16 lines, if none is full
+    WORD_A
+    clc
+    adc #15
+    and #$00FF
+    tay
+    lda a:bar_lines,y
+.repeat 7, N
+    ora a:bar_lines + 2 * N + 2,y
+.endrepeat
+    and #$8080
+    bne @full
+.repeat 8, N
+    lda a:bar_lines + 2 * N,y
+    adc #$0101                  ; (none carries)
+    sta a:bar_lines + 2 * N,y
+.endrepeat
+    lda a:turn_step             ; (its high byte stays in A's)
+    BYTE_A
+    lda a:oam + 1,x
+    jmp @fits
+@full:
+    .a16
+    lda a:turn_step
+    BYTE_A
+    jmp @away
+; by a sprite's y: which of the lines it is on (those above the screen: the first)
+    .a16
+turn_rows:
+.repeat 2, HALF
+.repeat 256, Y_
+    .byte (Y_ <= $F0 && Y_ > 8 * HALF) * ((Y_ - 8 * HALF + 15) / 16)
+.endrepeat
+.endrepeat
 .include "fight.s"
 .include "sound.s"
 .include "reel.s"

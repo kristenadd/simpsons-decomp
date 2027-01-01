@@ -1,7 +1,8 @@
 /* capture: what the arcade's sound program tells its chips for a sound command, for convert_sound.py.
    capture ASSETS SECONDS COMMAND LOG [WAV]: the command (hexadecimal, the word the game sends) to the game's own sound
    board (runtime/src/sound_board.c), and for SECONDS every write to the YM2151 ("F time register value") and the K053260
-   ("P time register value"), the time in clocks of 3.579545 MHz since the command; the mix as a WAV if asked, mono at the chips' rate.
+   ("P time register value"), the time in clocks of 3.579545 MHz since the command; the mix as a WAV if asked, mono at the chips' rate, or in stereo
+   with a sixth argument (msu.py's).
    With COMMAND "-" LOG is instead what to play on the chips alone, in the same form, and the WAV is what they make, at the mix's level. */
 #include "simpsons/ym2151.h"
 #include "simpsons/k053260.h"
@@ -31,16 +32,17 @@ static void pcm_write(simpsons_k053260 *chip, int offset, uint8_t data)
 	simpsons_k053260_write(chip, offset, data);
 }
 static void put(FILE *f, uint32_t v, int n) { while (n--) { fputc((int)(v & 255), f); v >>= 8; } }
-static void wav(const char *path, const int16_t *data, size_t count)
+static void wav(const char *path, const int16_t *data, size_t count, int channels)
 {
 	FILE *f = fopen(path, "wb"); const uint32_t rate = SIMPSONS_SOUND_CLOCK / 64;
-	fwrite("RIFF", 1, 4, f); put(f, (uint32_t)(36 + 2 * count), 4); fwrite("WAVEfmt ", 1, 8, f); put(f, 16, 4); put(f, 1, 2); put(f, 1, 2); put(f, rate, 4); put(f, 2 * rate, 4); put(f, 2, 2); put(f, 16, 2);
+	fwrite("RIFF", 1, 4, f); put(f, (uint32_t)(36 + 2 * count), 4); fwrite("WAVEfmt ", 1, 8, f); put(f, 16, 4); put(f, 1, 2); put(f, (uint32_t)channels, 2); put(f, rate, 4); put(f, 2 * channels * rate, 4); put(f, 2 * (uint32_t)channels, 2); put(f, 16, 2);
 	fwrite("data", 1, 4, f); put(f, (uint32_t)(2 * count), 4); fwrite(data, 2, count, f); fclose(f);
 }
 int main(int argc, char **argv)
 {
 	const double seconds = atof(argv[2]);
-	int16_t *mono = malloc((size_t)(seconds * 56000 + 1000) * 2); size_t count = 0;
+	const int channels = argc > 6 ? 2 : 1; const size_t most = (size_t)(seconds * 56000 + 1000) * (size_t)channels;
+	int16_t *mono = malloc(most * 2); size_t count = 0;
 	simpsons_reset();
 	const char *folder = argv[1];
 	const game_assets_memory into[GAME_ASSETS_REGIONS] = {
@@ -67,7 +69,7 @@ int main(int argc, char **argv)
 			int32_t fm[2], pcm[2]; simpsons_ym2151_generate(&simpsons_sound.fm, fm); simpsons_k053260_generate(&simpsons_sound.pcm, pcm);
 			const int32_t sum = (2 * fm[0] + pcm[0] + pcm[1]) / 4; mono[count] = (int16_t)(sum < -32768 ? -32768 : sum > 32767 ? 32767 : sum);
 		}
-		fclose(in); wav(argv[5], mono, count); return 0;
+		fclose(in); wav(argv[5], mono, count, 1); return 0;
 	}
 	uint64_t cycles = 0; const uint64_t frame = SIMPSONS_CPU_CLOCK / 60;
 	for (int i = 0; i < 90; i++) { cycles += frame; simpsons_board.cycles = cycles; simpsons_sound_end_frame(cycles); }
@@ -78,8 +80,9 @@ int main(int argc, char **argv)
 	{
 		cycles += frame; simpsons_board.cycles = cycles; simpsons_sound_end_frame(cycles);
 		size_t n; const int16_t *mix = simpsons_sound_mix(&n);
-		if (count + n / 2 < (size_t)(seconds * 56000 + 1000)) for (size_t k = 0; k < n; k += 2) mono[count++] = (int16_t)((mix[k] + mix[k + 1]) / 2);
+		if (channels == 2) { if (count + n < most) for (size_t k = 0; k < n; k++) mono[count++] = mix[k]; }
+		else if (count + n / 2 < most) for (size_t k = 0; k < n; k += 2) mono[count++] = (int16_t)((mix[k] + mix[k + 1]) / 2);
 	}
-	fclose(g_log); if (argc > 5) wav(argv[5], mono, count);
+	fclose(g_log); if (argc > 5) wav(argv[5], mono, count, channels);
 	return 0;
 }

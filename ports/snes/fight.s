@@ -6,7 +6,7 @@
 ; Each frame the pads and the camera are written into the arcade's RAM, its routines run in the arcade's order (stage_1.c's
 ; phases), and where they left the objects is what main.s draws.
 ;
-; The arcade's places: an object's x is the street's less the camera's plus 64; its y goes up, 368 less the street's
+; The arcade's places: an object's x is the street's less the camera's plus 64; its y goes up, 376 less the street's
 ; plus the camera's; the words high byte first. Its screen is 64 pixels wider: its camera is 32 to the left of this one's.
 
 ARCADE_PAGE = $0000             ; the arcade's direct page (48xx)
@@ -352,6 +352,18 @@ start_fight:
     dey
     bpl @brings
 @new:
+.if STAGE = 1 .and .defined(START_LIVES)
+    ldx #3 * 8                  ; (build.py --lives, for those who are in)
+:   lda a:PLAYER_VALUES,x
+    beq :+
+    lda #START_LIVES << 8
+    sta a:PLAYER_VALUES,x
+:   txa
+    sec
+    sbc #8
+    tax
+    bpl :--
+.endif
 .ifdef HOLD_GOONS
     ldx #2 * GOONS - 2
 :   stz a:goon_held,x
@@ -1039,8 +1051,10 @@ scenes:
     bra @moved
 :   lda #$01
     sta <SCENE_RUNNING
+.if STAGE <> 5 && STAGE <> 6    ; (their actors have the scenery's places, whose update would break them as obstacles)
     jsl scenery_far
     jsl children_far
+.endif
     jsl ending_story_far
     lda <SCENE_RUNNING
     bne :+
@@ -1285,7 +1299,11 @@ seat:
     beq @other
     ; in again, with a credit's lives
     dec a:seat_credits - ON_SA1
+.ifdef START_LIVES
+    lda #START_LIVES << 8       ; (build.py --lives)
+.else
     lda #LIVES << 8
+.endif
     sta a:$0000,x
     stz a:$0002,x               ; not in yet: the arcade puts it in
     stz a:$0004,x               ; and no points
@@ -1653,7 +1671,7 @@ show_objects:
     xba
     eor #$FFFF
     sec
-    adc #368
+    adc #376
     clc
     adc a:arcade_y
     sta a:slot_y - ON_SA1,y

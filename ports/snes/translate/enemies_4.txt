@@ -163,6 +163,14 @@ shovel_goon_set_up
 shovel_goon_start
 bomb_goon_throw_start
 bomb_goon_throw_release
+goon_bomb
+goon_bomb_broken
+goon_bomb_break
+goon_bomb_break_end
+goon_bomb_set_up
+goon_bomb_fly
+goon_bomb_explode
+goon_bomb_explosion_end
 shovel_goon_wait_for_target
 shovel_goon_close_swing
 shovel_goon_close_hit

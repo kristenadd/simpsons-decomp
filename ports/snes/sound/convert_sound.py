@@ -75,6 +75,7 @@ if os.environ.get("SNES_STAGE", "1") == "2":       # stage 2's, on a cartridge w
         0x1400, 0x1E00, 0x1F00, 0x2000, 0x4F00, 0x5C00, 0x5D00, 0x5F00, 0x6501, 0x6B00, 0x7300, 0x7400, 0x7900]
     STORY = REEL = ()
     PICKED += [0x9E00, 0xA100]                  # (for the room)
+LONG = {0x3403: 10, 0x0101: 7}  # (the power plant's hall, and the story's: the effects that last longer than 5 seconds)
 # the later stages' songs, the same way: what the arcade's sound program plays, compared with itself a period later
 MUSIC = {0x8400: (60, 24.4339, 26.0), 0xA700: (47, 38.3139, 2.0), 0xA800: (100, 87.9062, 5.0),
          0x8500: (60, 53.1679, 2.0), 0x8C00: (45, 31.8767, 10.0),
@@ -535,7 +536,7 @@ def main():
             tables[rows[0][1:-7]] = [int(value, 16) for row in rows[1:] if row.startswith("u8 ") for value in row.split()[1:]]
     pieces, waves = {}, Waves()
     with ThreadPoolExecutor(8) as pool:
-        names = dict(zip(EFFECTS + list(TUNES), pool.map(lambda command: capture(command, 5 if command in EFFECTS else TUNES[command] + 4),
+        names = dict(zip(EFFECTS + list(TUNES), pool.map(lambda command: capture(command, LONG.get(command, 5) if command in EFFECTS else TUNES[command] + 4),
                                                          EFFECTS + list(TUNES))))
     for command, name in names.items():
         samples, rate = read_wav(f"{name}.wav")

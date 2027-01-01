@@ -49,6 +49,7 @@ class Scene:
     keep: int = 0               # from this column on no tile gives its place away: the camera comes back as far as here
     yard: bool = False          # a scene that is a picture, a screen wide: its front layer is twice as high and comes down (power.s)
     hole: tuple = ()            # what somebody breaks out of the front layer: (its first column, the columns, its first row, the rows)
+    sounds: tuple = ()          # its effects, when they are not the stage's
     held: tuple = ()            # a sound that goes on and on: (a command that has it, the seconds it repeats after, its levels: (the
                                 # arcade's volume, its place from left to right, 1 to 7))
 
@@ -64,6 +65,7 @@ class Stage:
     second: int = 0             # and a frame of the recording with the second picture of the first of them, which the arcade writes late
     roll: tuple = ()            # the staff's names over the last picture: the recording's first frame of it, the one after its last
     after: "Scene" = None       # the sounds of the end's pictures, when they are a set of their own: a scene for its songs and tunes
+    bonus: "Scene" = None       # the bonus rounds, which this stage's program has (bonus.py): a scene for their songs and effects
     zoomed: tuple = ()          # who the arcade draws larger or smaller: (character, its animations, the zooms from, and to: 40 is as
                                 # it is, 20 twice as large, 80 half). The console has a frame for each of the sizes ZOOMS
 
@@ -115,6 +117,9 @@ STAGES = {
     4: Stage(((3, None, "STAGE 4"), (6, None, "MOE'S TAVERN")), (
         Scene(8, 8, 2696, 2600, 294, 2031, 31, 0x710D, (0x85, 0x8C | FADES, 0x8C),
               shelves=((0x10, 2, 2120, 112), (0x10, 3, 2200, 112)), counter=((0x10, 0, 2080, 136), (0x10, 1, 2160, 136)), tunes=(0x9600, 0x9700, 0x9800)),),
+        # (the two bonus rounds', one set: what they begin with, the results, the two contests, the balloons' flight, the way home)
+        bonus=Scene(0, 0, 0, 0, 0, 0, 0, 0, (0x87, 0x88, 0x89, 0x8A, 0xAD, 0xA0),
+                    sounds=(0x0801, 0x0A01, 0x2900, 0x4900, 0x6C00, 0x3F30, 0x3F31, 0x3F32, 0x3F33)),
         effects=(0x0301, 0x1300, 0x1400, 0x1500, 0x1601, 0x1E00, 0x1F00, 0x2000, 0x2C02, 0x3F3A, 0x5E00, 0x6200, 0x6500, 0x6A00, 0x6D00, 0x6E00,
                  0x6F00, 0x7300, 0x7600)),
     3: Stage(((3, None, "STAGE 3"), (6, 5, "SPRINGFIELD"), (8, 10, "DISCOUNT CEMETERY")), (
@@ -144,6 +149,6 @@ def picture_frames(stage):
 
 
 def sound_scenes(stage):
-    """What a stage has a set of sounds for: its scenes, and the pictures of its end"""
+    """What a stage has a set of sounds for: its scenes, the pictures of its end, and the bonus rounds"""
     own = STAGES[stage]
-    return own.scenes + ((own.after,) if own.after else ())
+    return own.scenes + tuple(other for other in (own.after, own.bonus) if other)

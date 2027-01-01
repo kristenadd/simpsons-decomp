@@ -56,7 +56,7 @@ EFFECT_RATE, TUNE_RATE = driver.EFFECT_RATE, driver.MUSIC_RATE
 VOICE_GROUPS = (0x00, 0x04, 0x08, 0x0C, 0x10, 0x14, 0x18, 0x1C, 0x20, 0x24, 0x28, 0x2C)
 EFFECTS = [0x0700, 0x0900, 0x0C01, 0x1600, 0x1700, 0x1800, 0x1900, 0x1A00, 0x1B00, 0x1C00, 0x1D00, 0x2200, 0x2401] + [
     0x3F00 + group + who for group in VOICE_GROUPS for who in (1, 2)] + [
-    0x3901, 0x4300, 0x4400, 0x4500, 0x4600, 0x4800, 0x4A00, 0x5400, 0x6000, 0x6100, 0x6300, 0x6400, 0x6600, 0x6700, 0x6800, 0x6900, 0x6C00]
+    0x3901, 0x4002, 0x4300, 0x4400, 0x4500, 0x4600, 0x4800, 0x4A00, 0x5400, 0x6000, 0x6100, 0x6300, 0x6400, 0x6600, 0x6700, 0x6800, 0x6900, 0x6C00]
 # the attract mode's: the family's song, as a sample like the tunes, and its effects. They are with its screens in the cartridge
 TUNES[0x8000] = 43.4
 # and the two characters' that stage 1's first pick has not: in the banks before them
@@ -75,6 +75,8 @@ if os.environ.get("SNES_STAGE", "1") == "2":       # stage 2's, on a cartridge w
         0x1400, 0x1E00, 0x1F00, 0x2000, 0x4F00, 0x5C00, 0x5D00, 0x5F00, 0x6501, 0x6B00, 0x7300, 0x7400, 0x7900]
     STORY = REEL = ()
     PICKED += [0x9E00, 0xA100]                  # (for the room)
+COIN = 0x4002                   # the cartridge has little room left: what is heard of it well
+COIN_SECONDS = 1.05
 LONG = {0x3403: 10, 0x0101: 7}  # (the power plant's hall, and the story's: the effects that last longer than 5 seconds)
 # the later stages' songs, the same way: what the arcade's sound program plays, compared with itself a period later
 MUSIC = {0x8400: (60, 24.4339, 26.0), 0xA700: (47, 38.3139, 2.0), 0xA800: (100, 87.9062, 5.0),
@@ -82,13 +84,16 @@ MUSIC = {0x8400: (60, 24.4339, 26.0), 0xA700: (47, 38.3139, 2.0), 0xA800: (100, 
          0x8600: (62, 26.8753, 5.0), 0x8E00: (68, 31.1168, 5.0),
          0x9300: (46, 37.1986, 2.0), 0x9B00: (42, 24.8597, 10.0), 0xDD00: (158, 145.0562, 5.0), 0xDC00: (66, 16.6401, 42.0),
          0x8B00: (76, 4.0, 69.0),        # (the end's: over after 67 s, then silence again and again)
+         # (the bonus rounds': over, like the end's, but for the two contests')
+         0x8700: (11, 4.0, 6.0), 0x8800: (10, 4.0, 5.0), 0xAD00: (10, 4.0, 5.0), 0xA000: (13, 4.0, 8.0), 0x8900: (52, 23.98, 2.0), 0x8A00: (37, 16.19, 2.0),
          0x9900: (85, 77.9114, 5.0), 0xAA00: (68, 15.5545, 50.0), 0xAC00: (97, 89.4519, 5.0),
          0xA400: (80, 35.1967, 5.0), 0xA500: (205, 35.728, 161.0)}      # (the last: faster and faster until 160 s)
 if LATER:
     SONGS = {(song & 0xFF) << 8: MUSIC[(song & 0xFF) << 8] for song in OWN.songs if song}
     CAPTURE_AS = {0xA800: 0xE800, 0x8C00: 0xCC00}
-    TUNES = {tune: {0x9200: 7.4, 0xA100: 16, 0x9400: 9.7, 0x9500: 8.6, 0x9600: 4.4, 0x9700: 7.2, 0x9800: 7.0, 0x9A00: 15.2, 0xAB00: 14.5, 0x8300: 5.9, 0x7A00: 7.4}[tune] for tune in (0x9200, 0xA100, *OWN.tunes)}
+    TUNES = {tune: {0x9200: 7.4, 0xA100: 16, 0x9400: 9.7, 0x9500: 8.6, 0x9600: 4.4, 0x9700: 7.2, 0x9800: 7.0, 0x9A00: 15.2, 0xAB00: 14.5, 0x8300: 5.9, 0x7A00: 7.4}[tune] for tune in (*((0x9200, 0xA100) if not OWN.sounds else ()), *OWN.tunes)}
     EFFECTS = [command for command in EFFECTS if command not in (0x0101, 0x5900, 0x6F00, 0x1600)] + list(LATER.effects)
+    EFFECTS = [*OWN.sounds, 0x4002] if OWN.sounds else EFFECTS      # (and the coin's)
     STORY = REEL = PICKED = ()
 THEN = tuple(song << 8 for song in OWN.then) if LATER else ()
 CARRIERS = {0: (3,), 1: (3,), 2: (3,), 3: (3,), 4: (2, 3), 5: (1, 2, 3), 6: (1, 2, 3), 7: (0, 1, 2, 3)}
@@ -547,6 +552,8 @@ def main():
         tune, turn = command in TUNES, 0
         high = max(map(abs, samples))
         wanted = TUNE_RATE if tune else EFFECT_RATE
+        if command == COIN:
+            end = min(end, start + COIN_SECONDS)
         if command in TURNING:
             turn = TUNES[command]
             end = start + TURNING[command] + turn
@@ -556,7 +563,7 @@ def main():
             loop = 16 * round(turn * wanted / 16)
             wanted = loop / turn
             count = loop + 16 * round(TURNING[command] * wanted / 16)
-        waves.add(f"{name}.wav", f"{command:04X}", wanted, start, count, fade=0 if turn else int(wanted * 0.02))
+        waves.add(f"{name}.wav", f"{command:04X}", wanted, start, count, fade=0 if turn else int(wanted * (0.15 if command == COIN else 0.02)))
         pieces[command] = wanted, count, loop, high
     held = held_sound(waves)
     made = {**instruments, **waves.run()}
@@ -607,12 +614,14 @@ def main():
             kind, priority = 3, 0
         else:
             turn = 0
-            if number < 0x38:
-                kind, priority = 1, tables["effect_priorities"][number]
+            if number < 0x3D:       # (the sound program counts these from 1; 39 to 3C are past the table that is known, all 60)
+                kind, priority = 1, (tables["effect_priorities"] + [0x60] * 4)[number - 1]
             elif number == 0x3F:
                 kind, priority = 0, tables["effect_priorities_2"][which]
             else:
                 kind, priority = 0, tables["effect_priorities_40"][number - 0x40]
+            if command == 0x4900 and LATER and OWN.sounds:
+                kind = 1        # (the second round's slaps: the voice that says GO! has the other ring, and the arcade plays both)
         volume = min(127, round(LOUDER / gain * 128))
         sounds.append(bytes(data))
         table.append((command, kind, priority, len(data), len(sounds) - 1, turn, round(rate / RATE * 4096), volume, math.ceil(count / rate * 60)))

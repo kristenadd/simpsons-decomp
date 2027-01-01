@@ -43,6 +43,7 @@ import game_profile  # noqa: E402
 import simpsons_graphics as graphics  # noqa: E402
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parent / "translate")]
 import animations  # noqa: E402
+import bonus  # noqa: E402
 import krustyland  # noqa: E402
 import picks  # noqa: E402
 import pool  # noqa: E402
@@ -64,15 +65,17 @@ HANGING_SLOT = 224
 # layer B is in front (the K053251's priorities, 18 against 28: src/system/boot.c), so it is the console's first
 LAYER_TILES = {"b": 0x0000, "a": 0x2000}    # video RAM word addresses (main.s has the same)
 MAPS_APART = ""                 # a scene's maps stay in the cartridge, for its RAM is full
+RECORDS_APART = ""              # or what its columns bring
 SCREEN_COLUMNS = 33         # 256 pixels at any scroll, and main.s asks for the column after them
 LAYER_PALETTES = 7          # the layers share 7 of the console's 8, from its second; the first is the status bars'
 KEEP_FROM = [1 << 16]       # the tiles of the columns from this one on keep their places (stages.py's keep)
 LAST_COLUMN = 173           # the first column the camera's last place shows: there the last of the 7 is the picture's
 # that hangs over the street (the boss's lights, the balloon)
 MAX_CELLS = 64
-# (character, a frame's place): where the part of it begins that the screen ever shows. Krusty's balloon, which leaves with Smithers as
-# stage 2 begins: its top is always above the screen, and all of it would be more cells than a frame can have
-ABOVE = {(0x0F, 0x725A): -94}
+# (character, a frame's place): where the part of it begins that the screen ever shows
+ABOVE = {}
+# Krusty's balloon, where stage 1 ends and stage 2 begins: in a layer, never sprites
+IN_LAYERS = {(0x0F, 0x725A)}
 OPENING_FRAME = 1796        # of ports/snes/start.txt: stage 1's opening has just begun (the arcade's RAM, build.py)
 PLAY_FRAME = 2142           # of tests/controls/simpsons2p/stage1.txt: the play's palettes
 BOSS_FRAME, END_FRAME = 7400, 10900     # and the boss's, and the closing scene's
@@ -90,6 +93,9 @@ SPAWNS_FROM = 0x65CD        # the stage's list, in the bank 27's window (its RAM
 CAR, SHUTTER, LIGHTS, BALLOON = (0x0F, 0x00), (0x0F, 0x17), (0x0F, 0x11), (0x0F, 0x12)
 STREET_SCENERY = (*range(0x06, 0x11), 0x14, 0x15)        # (the doors and fences, animations of the character 0F)
 CAR_AT = 975, 226           # on the street, as the stage's list puts it
+# the last of the lamp posts, where the boss is: two clouds, it and the bars' faces are a sprite more than a line can have, and
+# the clouds would flicker. So its upper part, of which 3 pixels are on the screen, is in the bars' layer (main.s, ask_post)
+POST, POST_X, POST_Y, POST_Z, POST_CAMERA = (0x0F, 0x16), 1648, 136, 108, 1391
 SHUTTER_COLUMNS, SHUTTER_ROWS = range(130, 150), range(1, 17)
 STAGE = translate.STAGE
 MIRRORED = STAGE > 4            # a layer's tile and its mirror picture are one; MIRROR: added to a palette's number, it is map_word's bit
@@ -100,6 +106,8 @@ FIRST_PICKS = f"picks{LATER.scenes[0].step}" if LATER else "picks"
 if STAGE == 2:              # (its cartridge has no drawn screens)
     SCENE, SPAWNS_FROM = krustyland.SCENE, 0x689D
     LAST_SLOTS, LAST_COLUMN, LAYER_PALETTES = krustyland.ARENA_SLOTS, krustyland.ARENA, 6
+    RECORDS_APART = "b"
+    ABOVE |= krustyland.HEADS_ABOVE
     OPENING_FRAME = picks.KRUSTYLAND
     PASSERS_BY = ()
     TITLE_FRAMES, TITLE_FROM = range(2505, 2693), "stage2_title/"
@@ -144,7 +152,7 @@ class Cartridge:
     START = 1
 
     def __init__(self, behind_animations):
-        self.groups, self.names, self.apart = {self.START: []}, [], bytearray()
+        self.groups, self.names, self.apart = {self.START: []}, [], []
         self.behind = behind_animations
         self.begin(self.START)
 
@@ -167,14 +175,15 @@ class Cartridge:
         self.names.append(f"{name} = ${bank:02X}{address:04X}")
 
     def name_apart(self, name, data):
-        """As name, but as it is in the cartridge: build.py gives each 64 KB of it a bank"""
-        if len(self.apart) % BANK_64 + len(data) > BANK_64:
-            self.apart += b"\xFF" * (-len(self.apart) % BANK_64)
-        self.names.append(f"{name} = APART_{len(self.apart) // BANK_64} + ${len(self.apart) % BANK_64:04X}")
-        self.apart += data
+        """As name, but as it is in the cartridge: in the first of its parts, each 64 KB at most, with room. build.py gives each a place"""
+        number = next((number for number, part in enumerate(self.apart) if len(part) + len(data) <= BANK_64), len(self.apart))
+        if number == len(self.apart):
+            self.apart.append(bytearray())
+        self.names.append(f"{name} = APART_{number} + ${len(self.apart[number]):04X}")
+        self.apart[number] += data
 
     def write(self):
-        (OUT / "apart.bin").write_bytes(self.apart)
+        (OUT / "apart.pk").write_bytes(pickle.dumps([bytes(part) for part in self.apart]))
         with (OUT / "groups.pk").open("wb") as out:
             pickle.dump({group: [(bank << 16 | first, bytes(held)) for bank, first, _, held in regions if held]
                          for group, regions in self.groups.items()}, out)
@@ -324,8 +333,13 @@ def stream(cartridge, which, columns, also, name="layer"):
             records += words([LAYER_TILES[which] + 16 * slot, 32 * len(run), address, bank])
         tile_map += words([map_word(which, slots[tile], palette) for tile, palette in column])
         slot_at.append({tile: slots[tile] for tile in tiles_of[index]})
+    if LATER:
+        # each different column once, after a table of where a column's is (scenes.s: copy_column)
+        whole = [bytes(tile_map[at:at + 64]) for at in range(0, len(tile_map), 64)]
+        places = {column: 2 * len(whole) + 64 * number for number, column in enumerate(dict.fromkeys(whole))}
+        tile_map = words([places[column] for column in whole]) + b"".join(places)
     (cartridge.name_apart if which in MAPS_APART else cartridge.name)(f"{name}_{which}_map", bytes(tile_map))
-    cartridge.name(f"{name}_{which}_records", bytes(records))
+    (cartridge.name_apart if which in RECORDS_APART else cartridge.name)(f"{name}_{which}_records", bytes(records))
     cartridge.name(f"{name}_{which}_index", words(index_table))
     print(f"layer {which}: {len(columns)} columns, {len({t for c in columns for t, _ in c})} tiles, "
           f"{most} at most for a column")
@@ -427,7 +441,9 @@ def park(cartridge, walk, image, tiles, region):
             made[cell] = console_tile(cell, palettes[number]), number
         return made[cell]
     for which, columns in layers.items():
-        stream(cartridge, which, [[tile(cell) for cell in column] for column in columns], {})
+        slots = stream(cartridge, which, [[tile(cell) for cell in column] for column in columns], {})
+        if which == "b":
+            krustyland.opening_free = min(slot for column in slots[:krustyland.OPENING_SCROLLS] for data, slot in column.items() if any(data))
     print(f"the layers' palettes: {[len(palette) for palette in palettes]} colours")
     # layer B has the floor's walls everywhere, the deck's too
     floor = b"".join(floors["b"][:krustyland.COLUMNS])
@@ -451,14 +467,63 @@ def boss(cartridge, image, region):
     cartridge.name_apart("boss_tiles", b"".join(tile_4bpp(tile) for tile in tiles))
     cartridge.names.append(f"boss_tiles_size = {32 * len(tiles)}")
     # (the layer's last palette, before all but the players who are nearer)
+    maps_ = {"boss_blank": bytes(1024)}
     for number, words_ in enumerate(maps.values()):
         # (rows of 32, the map's own: one copy brings them all)
         rows = [words_[at:at + krustyland.BOSS_COLUMNS] for at in range(0, len(words_), krustyland.BOSS_COLUMNS)]
-        cartridge.name_apart(f"boss_pose_{number}", words([word | LAYER_PALETTES + 1 << 10 | 0x2000 for row in rows
-                                                     for word in row + [0] * (32 - len(row))]))
-    cartridge.name_apart("boss_blank", bytes(1024))
+        maps_[f"boss_pose_{number}"] = words([word | LAYER_PALETTES + 1 << 10 | 0x2000 if word else 0 for row in rows
+                                             for word in row + [0] * (32 - len(row))])
+    overlapped(cartridge, maps_)
     print(f"the boss: {len(tiles)} tiles, {len(maps)} poses")
     return len(maps)
+
+
+def overlapped(cartridge, pieces):
+    """The pieces {name: bytes} in the cartridge one behind the other, each beginning with what ends the one before (empty rows)"""
+    def shared(one, other):
+        return next((size for size in range(min(len(one), len(other)), 0, -2) if one.endswith(other[:size])), 0)
+    left = dict(pieces)
+    name = next(iter(left))
+    whole, places = bytearray(left.pop(name)), {name: 0}
+    while left:
+        end = bytes(whole[-2048:])
+        sizes = {name: shared(end, data) for name, data in left.items()}
+        name = max(sizes, key=sizes.get)
+        places[name] = len(whole) - sizes[name]
+        whole += left.pop(name)[sizes[name]:]
+    cartridge.name_apart("overlapped_maps", bytes(whole))
+    cartridge.names += [f"{name} = overlapped_maps + {place}" for name, place in places.items()]
+    print(f"the maps: {len(whole)} bytes of {sum(map(len, pieces.values()))}")
+
+
+def opening_balloon(cartridge, image, region, colours):
+    """The opening's balloon, in the boss's layer and palette: its tiles, a map with Smithers in its basket, the rows of the one
+    without him. The palette, whose numbers are the arcade's"""
+    bank, _, _, frames, _ = animations.read(image, None, krustyland.BALLOON, None, {krustyland.BALLOON_HEAD})
+    (head, count), = frames.items()
+    palette = [0] + [colour & 0x7FFF for colour in colours[16 * krustyland.BALLOON_PALETTE + 1:16 * krustyland.BALLOON_PALETTE + 16]]
+
+    def drawn(place, count, down):
+        # (the object says the palette of all its sprites)
+        return {(x, y + down): pen for pixels in draw_frame(sprites_at(image, bank, place, count), region).values() for (x, y), pen in pixels.items()}
+    poses = {}
+    for number, animation in enumerate(krustyland.BALLOON_BASKETS):
+        (place, its), = animations.read(image, None, krustyland.BALLOON, None, {animation})[3].items()
+        poses[number] = drawn(head, count, 0) | drawn(place, its, krustyland.BASKET_DOWN)
+    tiles, maps = krustyland.boss(poses, krustyland.BALLOON_TOP, krustyland.BALLOON_ROWS)
+    if len(tiles) > krustyland.opening_free:
+        raise SystemExit(f"the opening's balloon: {len(tiles)} tiles, and {krustyland.opening_free} are free")
+    cartridge.name_apart("opening_tiles", b"".join(tile_4bpp(tile) for tile in tiles))
+    cartridge.names.append(f"opening_tiles_size = {32 * len(tiles)}")
+    full, empty = ([[word | LAYER_PALETTES + 1 << 10 | 0x2000 if word else 0 for word in map_[at:at + krustyland.BOSS_COLUMNS]] + [0] * (32 - krustyland.BOSS_COLUMNS)
+                    for at in range(0, len(map_), krustyland.BOSS_COLUMNS)] for map_ in maps.values())
+    changed = [row for row in range(krustyland.BALLOON_ROWS) if full[row] != empty[row]]
+    first, last = changed[0], changed[-1] + 1
+    cartridge.name_apart("opening_map", words([word for row in full for word in row] + [0] * 32 * (32 - len(full))))
+    cartridge.name_apart("opening_basket", words([word for row in empty[first:last] for word in row]))
+    cartridge.names += [f"opening_basket_size = {64 * (last - first)}", f"opening_basket_row = {first}"]
+    print(f"the opening's balloon: {len(tiles)} tiles of {krustyland.opening_free}")
+    return palette
 
 
 def picture(cartridge, name, cells, width, height, first_slot, palette_number, priority, behind=()):
@@ -587,7 +652,7 @@ def character_frames(job):
     """A character's frames: [(the sprites' place in the window, {palette: pixels})]"""
     name, image, region = job
     bank, _, _, frames, _ = animations.read(image, name)
-    character, own, _ = {**animations.SETS, **animations.SELECT, **animations.STORY}[name]
+    character, own, _ = {**animations.SETS, **animations.SELECT, **animations.STORY, **animations.BONUS}[name]
     found = []
     for place, count in sorted(frames.items()):
         sprites = sprites_at(image, bank, place, count)
@@ -689,8 +754,9 @@ def ending(cartridge, tiles):
 
 
 def key_of(name):
-    """What pool.py knows a character's frames by, the same in all stages: its number"""
-    return "character", name if isinstance(name, int) else {**animations.SETS, **animations.SELECT, **animations.STORY}[name][0]
+    """What pool.py knows a character's frames by, the same in all stages: its number. (Stage 2's heads are its own)"""
+    number = name if isinstance(name, int) else {**animations.SETS, **animations.SELECT, **animations.STORY, **animations.BONUS}[name][0]
+    return (STAGE if STAGE == 2 and any(number == own for own, _ in krustyland.HEADS_ABOVE) else "character"), number
 
 
 def characters(region, image, poses=()):
@@ -702,21 +768,29 @@ def characters(region, image, poses=()):
     numbers and have one palette. Or else each has a word more: its tile in its block with its palette of the frame's, 8000 on a
     block's last. Cells that look the same are one in the video RAM. The numbers are in runs: the first, a word, and how many, a
     byte. A character's frames are in one bank"""
-    names = [*animations.SETS, *animations.SELECT, *animations.STORY]
+    names = [*animations.SETS, *animations.SELECT, *animations.STORY, *animations.BONUS]
     with ProcessPoolExecutor(mp_context=multiprocessing.get_context("fork")) as pool_:
         drawn = dict(zip(names, pool_.map(character_frames, [(name, image, region) for name in names])))
         drawn = dict(zip(names, pool_.map(cut_frames, [drawn[name] for name in names])))
     made = {}
     for name in names:
         frames = []
+        in_layer = set()
+        if animations.BONUS and name in animations.IN_LAYER:
+            character = animations.BONUS[name][0]
+            shown, hidden = (set(animations.read(image, None, character, None, wanted)[2].values())
+                             for wanted in (animations.BONUS[name][2] - animations.IN_LAYER[name], animations.IN_LAYER[name]))
+            in_layer = hidden - shown
         for place, cells in drawn[name]:
+            if place in in_layer:
+                cells = cells[:1]
             unique = pool.different(cells)
             # (the boss's of stage 2, in a layer: its number, from 1)
             pose = poses.index(place) + 1 if name == "park_9d" and place in poses else 0
             if len(unique) > MAX_CELLS and not pose:
                 # one the stage never shows
                 print(f"{name}'s frame {place:04X} is left out: {len(unique)} cells")
-            if len(unique) > MAX_CELLS or pose:
+            if len(unique) > MAX_CELLS or pose or (key_of(name)[1], place) in IN_LAYERS:
                 cells = []
             # (a burst that is wider than the screen loses its outermost sparks: a cell's place is a byte)
             while cells and max(cell[2] for cell in cells) - min(cell[2] for cell in cells) > 240:
@@ -727,6 +801,8 @@ def characters(region, image, poses=()):
         print(f"{name}: {len(frames)} frames, {max(len(cells) for _, cells, _ in frames)} cells at most")
     if STAGE == 2 or LATER and LATER.zoomed:
         made["falls"] = (STAGE, "falls"), falling_frames(region, image)
+    if animations.BONUS:
+        made["eyes"] = (STAGE, "eyes"), bonus.eye_frames(sys.modules[__name__], image, region)[0]
     (OUT / "frames.pk").write_bytes(pickle.dumps(made))
 
 
@@ -789,9 +865,9 @@ HUD_PARTS = {"bart": (16, 9, 0x0300), "credit": (28, 8, BLUE), "homer": (39, 9, 
 HUD_ROWS = range(2, 6)
 HUD_PLACES = {"bart": 1, "credit": 12, "homer": 22}
 FACE = 24                   # pixels
-HUD_TEXTS = {               # (row, column of the third layer's map; nothing for those of the bars: 10 letters)
-    "STAGE": (3, "STAGE 1"), "PLACE": (6, "DOWNTOWN SPRINGFIELD"), "CLEAR": (12, "STAGE 1 CLEAR"), "NONE": (None, "          "), "START": (None, "PUSH START"),
-    "CONTINUE": (None, "CONTINUE *"), "NO_CREDIT": (None, "GAME OVER "),
+HUD_TEXTS = {               # (row, column of the third layer's map; nothing for those of the bars: 11 letters)
+    "STAGE": (3, "STAGE 1"), "PLACE": (6, "DOWNTOWN SPRINGFIELD"), "CLEAR": (12, "STAGE 1 CLEAR"), "NONE": (None, " " * 11), "START": (None, "PUSH START "),
+    "CONTINUE": (None, "CONTINUE #*"), "NO_CREDIT": (None, "INSERT COIN"), "NO_TIME": (None, "GAME OVER  "),
     "PICK": (None, "PICK"), "PICK_SECONDS": (None, " #* ")}      # (* the seconds, # their tens)
 if STAGE == 2:
     HUD_TEXTS.update(STAGE=(3, "STAGE 2"), PLACE=(6, "KRUSTYLAND"), CLEAR=(12, "STAGE 2 CLEAR"))
@@ -807,6 +883,43 @@ if LATER:
 # a round of their glow, and its row here
 OVER_ROWS, OVER_COLUMNS, OVER_LINE = range(14, 17), range(20, 46), 563
 OVER_FRAMES, OVER_AT = range(2900, 2980), 12
+# when nobody plays any more: CONTINUE? and its seconds, the arcade's pictures of its text layer: their places in its window, how large
+# they are, and the first of their tiles, the last of the bars'. All the stages have them, so they are in the cartridge once
+BIG_WORD, BIG_DIGITS, BIG_COLOUR, BIG_TILE = 0x77D7, 0x1525, 0xC0, 208
+
+
+def big_letters(image, tiles):
+    """The tiles, then the pictures, a byte a cell (0: nothing): the word, then the digits"""
+    banks, made, places = TileScreen(tiles, HUD_FRAME).banks, [], []
+
+    def picture(at):
+        width, height, colour = image[at:at + 3]
+        if colour != BIG_COLOUR:
+            raise SystemExit("CONTINUE? is of another colour")
+        for code in image[at + 3:at + 3 + width * height]:
+            pens = graphics.tile_pens(tiles, graphics.tile_code(code, colour, banks))
+            seen.update(pen for row in pens for pen in row if pen)
+            cells.append(pens)
+        return width, height
+    seen, cells = set(), []
+    window = 0x40000 - 0x6000
+    sizes = [picture(window + BIG_WORD)]
+    for digit in range(10):
+        at = 0x40000 + BIG_DIGITS + 2 * digit
+        sizes.append(picture(window + (image[at] << 8 | image[at + 1])))
+    if sizes != [(26, 3)] + [(8, 8)] * 10 or len(seen) != 2:
+        raise SystemExit(f"CONTINUE?'s pictures: {sizes}, pens {seen}")
+    # (palette 3's first colour is the outline's, which is the pen at the word's very edge)
+    outline = next(pen for row in cells[0] for pen in row if pen)
+    for pens in cells:
+        data = bytes(part for row in pens for part in (sum((pen == outline) << 7 - x for x, pen in enumerate(row)),
+                                                       sum((pen not in (0, outline)) << 7 - x for x, pen in enumerate(row))))
+        if any(data) and data not in made:
+            made.append(data)
+        places.append(BIG_TILE + made.index(data) if any(data) else 0)
+    if BIG_TILE + len(made) != 256:
+        raise SystemExit(f"CONTINUE? has {len(made)} tiles")
+    (OUT / "big.bin").write_bytes(b"".join(made) + bytes(places))
 
 
 def pen_orders():
@@ -814,7 +927,7 @@ def pen_orders():
     return ["pen_orders:"] + ["  .byte " + ", ".join(str(2 * order.index(pen)) for pen in range(16)) for order in PENS]
 
 
-def status_bars(cartridge, tiles, sprites):
+def status_bars(cartridge, tiles, sprites, post=None):
     """The status bars' tiles of 4 colours, their map at first and its parts that change, their faces' sprites, and the
     letters: hud.inc's lines"""
     screen = TileScreen(tiles, HUD_FRAME)
@@ -947,8 +1060,27 @@ def status_bars(cartridge, tiles, sprites):
                                             {"*": "$FF", "#": "$FE"}.get(letter, str(len(LETTERS) + 1))
                                             for letter in text)
                      + (", 0" if place is not None else ""))
-    if len(made) > 256:
+    if post:
+        # the post's two cells, the top one's and the others', in the nearest of the bars' colours or the layers' that this layer has too
+        shapes, colours = post
+        colours[:16] = [entry for palette in palettes for entry in (0, *palette)]
+        seen = sorted({colour for line in shapes for colour in line if colour})
+        group = min((0, 1, 4, 5, 6, 7), key=lambda group: sum(min(distance(colour, colours[at]) for at in range(4 * group + 1, 4 * group + 4))
+                                                       for colour in seen))
+        for name, line in zip(("TOP", "WORD"), shapes):
+            made.append(tile_2bpp([line] * 8, colours[4 * group + 1:4 * group + 4]))
+            lines.append(f"POST_{name} = ${0x2000 | group << 10 | 256 + len(made) - 1:04X}")
+        print("the post:", [(hex(colour), hex(min(colours[4 * group + 1:4 * group + 4], key=lambda own: distance(colour, own)))) for colour in seen])
+    if len(made) > BIG_TILE:
         raise SystemExit(f"the status bars: {len(made)} tiles")
+    lines.append(f"BIG_TILE = {BIG_TILE}")
+    if STAGE == 1:
+        # the title screen's digits, in its own letters' colours: the letter, its shade (reel.s)
+        digits = [screen.tile("text", digit, 0) for digit in range(10)]
+        light = max(colour for row in digits[0] for colour in row)
+        lines += ["title_digits:"] + ["  .byte " + ", ".join(
+            str(sum((colour == light if plane == 0 else colour not in (0, light)) << 7 - x for x, colour in enumerate(row)))
+            for row in cell for plane in range(2)) for cell in digits]
     cartridge.name("hud_tiles", b"".join(made))
     print(f"status bars: {len(made)} tiles")
     return lines + [f"HUD_BLANK = ${blank:04X}", f"HUD_TILES_BYTES = {16 * len(made)}", "FACE_BYTES = 512",
@@ -1357,9 +1489,11 @@ def krustyland_data(cartridge, walk, image, tiles, region):
     layers, floor = park(cartridge, walk, image, tiles, region)
     poses = boss(cartridge, image, region)
     day, opening_ = palette_ram(f"stage2/{krustyland.DAY}"), palette_ram("stage2/2600")
+    balloon = opening_balloon(cartridge, image, region, opening_)
     sprites = held(day)
     night, end = (palette_ram(f"stage2/{frame}") for frame in (14000, 17100))
     hud = pen_orders() + shadows(cartridge, region, sprites) + status_bars(cartridge, tiles, sprites) + title(cartridge, image, tiles, places)
+    big_letters(image, tiles)
     hud += ending(cartridge, tiles) + falls(image, places)
     (OUT / "hud.inc").write_text("\n".join(hud) + "\n", encoding="ascii")
 
@@ -1368,7 +1502,7 @@ def krustyland_data(cartridge, walk, image, tiles, region):
                            [0] + [colour >> which & 0x7FFF if colour >> 16 else colour & 0x7FFF for colour in palette]
                            + [0] * (15 - len(palette))]
     boss_colours = night[16 * krustyland.BOSS_PALETTE:16 * krustyland.BOSS_PALETTE + 16]
-    lines = palette_lines("palettes", layer_colours(0) + [0] + boss_colours[1:]
+    lines = palette_lines("palettes", layer_colours(0) + balloon
                           + [entry for slot in range(8) for entry in sprites[slot, 0]])
     # the night, from the day a step at a time (the arcade's takes as many)
     light, dark, steps = layer_colours(0)[16:], layer_colours(16)[16:], len(krustyland.NIGHTFALL) - 1
@@ -1378,6 +1512,7 @@ def krustyland_data(cartridge, walk, image, tiles, region):
             sum(round((a >> shift & 31) + ((b >> shift & 31) - (a >> shift & 31)) * step / steps) << shift for shift in (0, 5, 10))
             for a, b in zip(light, dark)])
     lines.append(f"NIGHT_STEPS = {steps}")
+    lines += palette_lines("boss_palette", [0] + boss_colours[1:])
     lines += ["boss_poses:"] + [f"  .faraddr boss_pose_{number}" for number in range(poses)]
     # the opening's 3 and the night's 12; who falls at the end has other colours
     lines += sprite_colours("street_colours", day, {3: opening_, 12: night}) + sprite_colours("falling_colours", end)
@@ -1876,6 +2011,7 @@ def later_data(cartridge, walk, image, tiles, region):
     cartridge.begin(0, BARS, CONSOLE[0])
     sprites = held(palette_ram(f"stage/{LATER.scenes[0].colours}"))
     hud = pen_orders() + shadows(cartridge, region, sprites) + status_bars(cartridge, tiles, sprites) + title(cartridge, image, tiles, places)
+    big_letters(image, tiles)
     if LATER.zoomed:
         hud += falls(image, places)
     (OUT / "hud.inc").write_text("\n".join(hud) + "\n", encoding="ascii")
@@ -1914,6 +2050,8 @@ def later_data(cartridge, walk, image, tiles, region):
             lines += gorge(cartridge, image, tiles)
         if not any(scene.cycle for scene in LATER.scenes) and any(len(steps) > 1 for _, _, steps in LATER.pictures):
             lines += ["cycle_steps:", "  .word 255, 1", "  .byte 0, 0, 0", "  .word 0"]     # (the backdrop stays black)
+    if LATER.bonus:
+        lines += bonus.data(sys.modules[__name__], cartridge, image, tiles, region, 2 + len(LATER.scenes))
     (OUT / "tables.inc").write_text("\n".join(lines + ["scene_records:"] + records + ["late_records:"]
                                                   + [LATE.get(f"s{number}", "  .word $FFFF, 0, 0, 0") for number in range(len(LATER.scenes))] + PATCHES) + "\n", encoding="ascii")
     cartridge.write()
@@ -1941,7 +2079,15 @@ def main():
     lights = hanging(cartridge, "lights", image, region, LIGHTS, palette_ram(BOSS_FRAME), 129, 96)
     balloon = hanging(cartridge, "balloon", image, region, BALLOON, palette_ram(END_FRAME), 128, 128)
     sprites = held(colours)
-    hud = pen_orders() + shadows(cartridge, region, sprites) + status_bars(cartridge, tiles, sprites) + title(cartridge, image, tiles, places)
+    (own, pixels), = animation_frame(image, region, *POST).items()
+    post = [[pixels.get((POST_CAMERA + 248 + x - POST_X, y - POST_Y + POST_Z)) for x in range(8)] for y in range(HUD_Y, HUD_Y + 48)]
+    if any(line != post[8 * (y > 7)] for y, line in enumerate(post)):
+        raise SystemExit("the lamp post's upper part is not of two cells")
+    post = [[0 if pen is None else colours[16 * own + pen] & 0x7FFF for pen in post[at]] for at in (0, 8)], [0] * 16 + [
+        entry & 0x7FFF for palette in layers for entry in [0, *palette, *[0] * (15 - len(palette))]]
+    cartridge.names += [f"POST_X = {POST_X}", f"POST_Y = {POST_Y}"]
+    hud = pen_orders() + shadows(cartridge, region, sprites) + status_bars(cartridge, tiles, sprites, post) + title(cartridge, image, tiles, places)
+    big_letters(image, tiles)
     count = next(int(line.split()[2]) // 16 for line in hud if line.startswith("HUD_TILES_BYTES"))
     cartridge.begin(2, (0x41, 0, BANK_64))          # (the select screen's and the story's, until the stage's animations come)
     hud += story(cartridge, region, image, places, count)

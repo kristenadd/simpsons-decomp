@@ -51,6 +51,13 @@ bring_group:
     beq @done
     phx
     BYTE_A
+.if STAGE = 4
+    xba                         ; (80: it is in the block 0, which is at D0 until it is unpacked. The console's CPU alone can do that:
+    beq :+                      ; build.py's join)
+    lda #$00
+    sta f:$002221
+:   xba
+.endif
     .repeat 7, place
     sta f:LZ_CODE + .ident(.sprintf("lz_from_%d", place)) - lz + 3
     .endrepeat
@@ -65,6 +72,15 @@ bring_group:
     lda f:pack_groups,x
     tax
     jsl LZ_CODE
+.if STAGE = 4
+    tdc                         ; (the console's: its direct page is LZ_HERE, the SA-1's 0)
+    beq :+
+    BYTE_A
+    lda #>BLOCKS_CD(STAGE)
+    sta f:$002221
+    WORD_A
+:
+.endif
     pla
     clc
     adc #8

@@ -3,12 +3,13 @@
 ; there: a pose is a map of 28 x 26. He is squashed down the screen by an HDMA that gives each line its row of the map;
 ; across, he keeps his width.
 BOSS_ROWS     = 26
-BOSS_LINES    = 8 * BOSS_ROWS
 BOSS_LEFT     = 103             ; of his map, from his place
 BOSS_TOP      = 129
 NIGHT_COLOURS = 16 * 6
 NIGHT_STEP    = 5               ; frames
-BLANK_ROW     = 8 * (BOSS_ROWS + 1)
+BALLOON_TOP   = 128             ; the opening's balloon has his layer until it has gone: of its map, 28 rows
+LAYER_LINES   = 8 * 28
+BLANK_ROW     = LAYER_LINES + 8
 boss_table    = $7E3000         ; the HDMA's two tables, a frame each: 7F lines or fewer at a time, 4 bytes each
 BOSS_TABLE    = $0400
 
@@ -32,7 +33,15 @@ night_job:      .res 2
 ending_shown:   .res 2          ; the end's pictures: 1 the broken deck's tiles come, 2 its map, 3 it is there, 4 the cliff,
 CLIFF_SHOWN = 4
 ROCK_SHOWN = 5                  ; 5 the rock face
-deck_job:       .res 2          ; the front layer's last palette is to be the deck's
+deck_job:       .res 2          ; the palette the front layer's last is to be: the boss's, the deck's
+balloon_on:     .res 2          ; the opening's balloon: 1 it is still to come, 2 it is there, 3 without Smithers, 0 gone
+park_map:       .res 2          ; the front layer's map, for the PPU's register
+run_first:      .res 2          ; the lines the layer's picture has, when it is not squashed: from this one
+run_end:        .res 2          ; up to this one
+run_to:         .res 2
+run_lines:      .res 2
+run_scroll:     .res 2
+park_side:      .res 2          ; the lines' first points the layer does not show, + 1: what its map has past its right side
 
 .code
 park_begin:
@@ -54,7 +63,82 @@ park_begin:
     sta boss_from
     stz boss_to
     stz boss_table_at
+    ; the opening's balloon
+    lda #$0001
+    sta balloon_on
+    lda #(LAYER_B_MAP >> 8) | 1
+    sta park_map
+    stz park_side
+    BYTE_A
+    lda #$02                    ; (the window hides that side of the front layer)
+    sta $2123
+    stz $2126
+    stz $2127
+    lda #$80
+    sta $2115
+    ldx #$1801
+    stx $4300
+    COPY_TO_VIDEO 0, opening_tiles, opening_tiles_size
+    COPY_TO_VIDEO HANG_MAP, opening_map, 2048
+    WORD_A
     rts
+
+; the opening's balloon: where it is, its basket when Smithers has jumped out, and when it has gone the layer is the street's again
+ask_balloon:
+    .a16
+    lda balloon_on
+    beq @done
+    lda balloon_pose
+    bne @there
+    lda balloon_on
+    cmp #$0002
+    bcc @done
+    stz balloon_on
+    stz boss_shown
+    stz park_side
+    lda #(LAYER_B_MAP >> 8) | 1
+    sta park_map
+    lda #.loword(boss_palette)
+    sta deck_job
+@done:
+    rts
+@there:
+    cmp #$0002
+    bcc :+
+    lda balloon_on
+    cmp #$0003
+    beq @place
+    ldx queued
+    cpx #16 * (BLOCKS_A_FRAME - POSE_BLOCKS) + 1
+    bcs @place
+    lda #HANG_MAP + 32 * opening_basket_row
+    sta cells_queue,x
+    lda #.loword(opening_basket)
+    sta cells_queue + 2,x
+    lda #^opening_basket
+    sta cells_queue + 4,x
+    lda #opening_basket_size
+    sta cells_queue + 6,x
+    txa
+    clc
+    adc #$0008
+    sta queued
+    lda #$0002
+:   inc a                       ; (1: 2, 2: 3)
+    sta balloon_on
+@place:
+    lda #HANG_MAP >> 8
+    sta park_map
+    lda boss_x
+    sec
+    sbc #BOSS_LEFT - 1
+    bpl :+
+    lda #$0000
+:   cmp #$0100
+    bcc :+
+    lda #$00FF
+:   sta park_side
+    jmp boss_lines_rows
 
 ; the night, from the boss's coming on: 7 steps
 night:
@@ -96,6 +180,7 @@ ask_boss:
     lda camera_x
     cmp #CAMERA_LAST
     beq :+
+    jmp ask_balloon
 @gone:
     rts
 :   lda boss_left_tiles
@@ -168,7 +253,9 @@ ask_boss:
     bcs :+
     sta boss_map_job
     sta boss_map_shown
-:   ; the table is as it was while he is where he was
+:
+boss_lines_rows:
+    ; the table is as it was while he is where he was
     lda boss_shown
     beq :+
     lda boss_x
@@ -269,6 +356,42 @@ ask_boss:
     and #$01FF
     sta work                    ; the scroll across
     ldy #$0000                  ; the line
+    lda boss_zoom
+    and #$00FF
+    cmp #64
+    bne @half
+    ; nobody is squashed: all lines of the picture have the same scroll, and those above and under it go 24 by 24 over the
+    ; map's last three rows, which are empty. (Line by line it takes most of a frame)
+    lda #$0000
+    sec
+    sbc boss_row + 2
+    jsr in_lines
+    sta run_first
+    lda #LAYER_LINES
+    sec
+    sbc boss_row + 2
+    jsr in_lines
+    sta run_end
+    lda run_first
+    jsr empty_lines
+@picture:
+    sty work_2
+    lda run_end
+    sec
+    sbc work_2
+    beq @under
+    cmp #127
+    bcc :+
+    lda #127
+:   sta run_lines
+    lda boss_row + 2
+    dec a
+    jsr lines_run
+    bra @picture
+@under:
+    lda #224
+    jsr empty_lines
+    bra @end
 @half:
     BYTE_A
     lda #$80 | 112
@@ -279,7 +402,7 @@ ask_boss:
     lda work
     sta f:boss_table,x
     lda boss_row + 2
-    cmp #BOSS_LINES
+    cmp #LAYER_LINES
     bcc :+
     lda #BLANK_ROW              ; (over him or under)
 :   sty work_2
@@ -303,6 +426,7 @@ ask_boss:
     beq @half
     cpy #224
     bne @line
+@end:
     BYTE_A
     lda #$00
     sta f:boss_table,x
@@ -311,6 +435,59 @@ ask_boss:
     clc
     adc #.loword(boss_table)
     sta boss_shown
+    rts
+
+; A, a line of the screen's or 224
+in_lines:
+    .a16
+    bpl :+
+    lda #$0000
+:   cmp #224
+    bcc :+
+    lda #224
+:   rts
+; the lines from Y up to A show nothing
+empty_lines:
+    .a16
+    sta run_to
+@run:
+    sty work_2
+    lda run_to
+    sec
+    sbc work_2
+    beq @done
+    cmp #256 - BLANK_ROW
+    bcc :+
+    lda #256 - BLANK_ROW
+:   sta run_lines
+    lda #BLANK_ROW - 1
+    sec
+    sbc work_2
+    jsr lines_run
+    bra @run
+@done:
+    rts
+; an entry of the table, X: run_lines lines from Y on with the scroll down A
+lines_run:
+    .a16
+    and #$01FF
+    sta run_scroll
+    lda run_lines
+    BYTE_A
+    sta f:boss_table,x
+    WORD_A
+    lda work
+    sta f:boss_table + 1,x
+    lda run_scroll
+    sta f:boss_table + 3,x
+    txa
+    clc
+    adc #$0005
+    tax
+    tya
+    clc
+    adc run_lines
+    tay
     rts
 
 ; the stage's end: once the boss has gone, the broken deck in his layer, which shows again when its tiles and map have come;
@@ -336,7 +513,8 @@ ask_ending:
     lda ending_shown
     bne :+
     inc ending_shown
-    inc deck_job
+    lda #.loword(deck_palette)
+    sta deck_job
     stz boss_shown
     lda #$16                    ; (his layer is hidden)
     sta layers_shown
@@ -457,15 +635,24 @@ ending_scroll:
 ; the vertical blank's part: the night's colours, the pose's map
 park_nmi:
     .a16
-    lda deck_job
+    lda park_side
+    BYTE_A
+    beq @no_side
+    dec a
+    sta $2127
+    lda #$01
+@no_side:
+    sta $212E
+    WORD_A
+    ldx deck_job
     beq :+
+    stx $4302
     BYTE_A
     lda #112
     sta $2121
     ldx #$2200
     stx $4300
-    ldx #.loword(deck_palette)
-    stx $4302
+    .assert ^deck_palette = ^boss_palette, error
     lda #^deck_palette
     sta $4304
     ldx #32

@@ -73,8 +73,6 @@ select_screen:
     ; the bars, as if it were played (fight.s's words of the seats)
     lda #PHASE_PLAY
     sta stage_phase
-    lda #CREDITS
-    sta seat_credits
     lda #$FFFF
     sta pick_held
     sta pick_held + 2
@@ -148,6 +146,10 @@ select_screen:
 ; the seat X comes in: its hand on the first character that is free (the second player's alone, on Lisa)
 sits_down:
     .a16
+    lda seat_credits
+    bne :+
+    rts
+:   dec seat_credits
     lda #$0001
     sta pick_state,x
     lda #CHOOSES
@@ -263,6 +265,7 @@ choose:
     clc
     adc #VOICES
     phx
+    inc name_asked
     jsr play_sound
     plx
     rts

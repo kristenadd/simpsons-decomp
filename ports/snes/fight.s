@@ -17,6 +17,9 @@ ARCADE_PAGE = $0000             ; the arcade's direct page (48xx)
 .if PICTURES
 .import closing_far : far
 .endif
+.if STAGE = 4
+.import bonus_intro_far : far, bonus_contest_far : far
+.endif
 .import opening_far : far, over_far : far, exit_far : far, ending_story_far : far, ending_far : far
 .if LATER
 .if STAGE = 8
@@ -74,8 +77,11 @@ WALL_BROKEN = $3FCE             ; (translate/own_8.s)
 LIFT_STATE  = 3                 ; from this one on the helicopter rises
 SCENE_STATE = $3FE0             ; (the arcade's scene_state)
 LIVES = 2                       ; a credit's, the arcade's default
-CREDITS = 3                     ; what the players have to continue with
-CONTINUE_SECONDS = 9
+CREDITS = 0                     ; what there is at first: select inserts coins (main.s)
+CONTINUE_SECONDS = 19           ; (the seconds shown, less one),
+OVER_FRAMES_SEAT = 192          ; then how long a seat's bar says GAME OVER
+BIG_SECONDS = 20                ; what the two have when nobody plays any more
+ATTACKS = $4040                 ; the buttons that take a second of these off
 ; an arcade player's screen x that is the sides' of this screen (its camera's 32 and the 64)
 LEFT_SIDE = SIDE + 96
 RIGHT_SIDE = 256 - SIDE + 96
@@ -101,7 +107,8 @@ doors_away:     .res 2          ; stage 7: 1 while one of the doors before the b
 curtain_at:     .res 2          ; and how far the closing scene's curtain has come
 shutter_y:      .res 2          ; the bottom of the fire station's shutter on the street, or 0
 ; Bart, then Homer, for the status bars
-seat_state:     .res 4          ; 0 plays, 2 may continue, 4 is out
+seat_state:     .res 4          ; 0 plays, 2 may continue, 8 its time is over, 4 is out
+big_count:      .res 2          ; nobody plays: the seconds both have, + 1, or 0
 seat_seconds:   .res 4
 seat_vitality:  .res 4
 seat_lives:     .res 4
@@ -114,6 +121,7 @@ boss_pose:      .res 2          ; the boss's pose, from 1 on, or 0; where he is 
 boss_x:         .res 2
 boss_y:         .res 2
 boss_zoom:      .res 2
+balloon_pose:   .res 2          ; the opening's balloon, which has the same place: 1 with Smithers in its basket, 2 without him
 park_area:      .res 2          ; the arcade's map_area: 1 the deck is broken, 2 the cliff, 3 the rock face
 park_fall:      .res 2          ; and how far down the last is (its low byte)
 .endif
@@ -138,6 +146,7 @@ arcade_y:       .res 2
 ring_next:      .res 2          ; the next column of the street for the arcade's floor (4000: 64 columns of 32, by row)
 ENEMY_FRAME_BANK: .res 2        ; and its bank
 seat_frames:    .res 4
+big_frames:     .res 2
 seat_new:       .res 4          ; an empty seat's buttons: those that go down on this frame,
 seat_held:      .res 4          ; and down
 seat_place:     .res 2
@@ -158,7 +167,12 @@ second_part:    .res 2          ; not 0: the first fight is over
 slot_shown:     .res 2 * SLOTS      ; the frame each object is at, on the screen or not
 slot_shown_bank: .res 2 * SLOTS
 left_edge:      .res 2
+bottom_edge:    .res 2
+ABOVE_MARGIN = 8                ; (the camera can have gone down since)
+phase_was:      .res 2
+phase_new:      .res 2          ; for so many frames after the phase has changed
 .if STAGE = 2
+balloon_basket: .res 2
 boss_depth:     .res 2
 .endif
 .ifdef ZOOMED
@@ -180,6 +194,25 @@ goons_seen:     .res 2
 .endmacro
 
 .code
+; what the CPUs share, 0 to 3FFF, cleared but for the credits: a coin may fall meanwhile
+CREDITS_AT = seat_credits - ON_SA1
+clear_shared:
+    .a16
+    .i16
+    lda #$0000
+    sta f:$400000
+    ldx #$0000
+    ldy #$0001
+    lda #.loword(CREDITS_AT - 2)
+    mvn #$40, #$40
+    lda #$0000
+    sta f:$400000 + CREDITS_AT + 2
+    ldx #.loword(CREDITS_AT + 2)
+    ldy #.loword(CREDITS_AT + 3)
+    lda #.loword($3FFE - CREDITS_AT - 2)
+    mvn #$40, #$40
+    rts
+
 start_fight:
     .a16
     .i16
@@ -189,12 +222,7 @@ start_fight:
 .endif
 .if LATER
     ; nothing below, what the CPUs share with it; then the scene's, whose places its record has
-    lda #$0000
-    sta f:$400000
-    ldx #$0000
-    ldy #$0001
-    lda #$3FFE
-    mvn #$40, #$40
+    jsr clear_shared
     lda f:SC_FLOOR
     sta a:floor_from
     lda f:SC_FLOOR + 2
@@ -239,12 +267,7 @@ start_fight:
     lda #$00FF
     mvn #^arcade_ram, #$00
     ; the sprite records it has not: none. And nothing below, what the CPUs share with it
-    lda #$0000
-    sta f:$400000
-    ldx #$0000
-    ldy #$0001
-    lda #$3FFE
-    mvn #$40, #$40
+    jsr clear_shared
     ldx #.loword(arcade_spare_ram)
     ldy #$3F00
     lda #$00FF
@@ -319,13 +342,10 @@ start_fight:
     sta <$73                    ; the stage's list, high byte first
     lda a:$4900
     sta a:$4902                 ; the sounds asked for before are not this stage's
-    lda #CREDITS
-    sta a:seat_credits - ON_SA1
+    stz a:big_count - ON_SA1
     ; what the players bring from the stage before (main.s's CARRY)
     lda f:CARRIED
     beq @new
-    lda f:CARRIED + 2 + CARRY_CREDITS
-    sta a:seat_credits - ON_SA1
     ldy #$0002
 @brings:
     lda a:seat_state - ON_SA1,y
@@ -415,7 +435,7 @@ start_fight:
     WORD_A
 .endif
     jsr show_state
-    jmp show_objects
+    jmp held_frames             ; (and no more of them yet: the title card shows its own meanwhile)
 
 .if LATER
 ; A bytes from the long address at SCENE + X to the bank's Y on
@@ -566,7 +586,8 @@ ring_column:
     inc ring_next
     rts
 
-update_fight:
+; what each frame of the arcade's begins with
+frame_begins:
     .a16
     .i16
     ; the pads as the arcade's four bytes of a character's controls: now, last frame's, newly pressed, held
@@ -612,6 +633,12 @@ update_fight:
     clc
     adc #$3711
     ARCADE_WORD {<$57}
+    rts
+
+update_fight:
+    .a16
+    .i16
+    jsr frame_begins
     jsr seats
     lda <PLAYING
     and #$000F
@@ -1244,6 +1271,57 @@ seats:
     ldy #$0000
     jsr seat
     ldy #$0002
+    jsr seat
+    ; nobody plays: both have the same seconds, and the attack buttons make them shorter
+    lda a:seat_state - ON_SA1
+    beq @plays
+    lda a:seat_state - ON_SA1 + 2
+    beq @plays
+    lda a:big_count - ON_SA1
+    bne @counts
+    lda #BIG_SECONDS + 1
+    sta a:big_count - ON_SA1
+    bra @whole
+@plays:
+    stz a:big_count - ON_SA1
+    rts
+@counts:
+    lda a:seat_new
+    ora a:seat_new + 2
+    and #ATTACKS
+    bne @second
+    dec a:big_frames
+    bne @limit
+@second:
+    dec a:big_count - ON_SA1
+    beq @over
+@whole:
+    lda #60
+    sta a:big_frames
+@limit:
+    ; (no seat shows more than there is)
+    ldy #$0002
+:   lda a:big_count - ON_SA1
+    dec a
+    dec a
+    cmp a:seat_seconds - ON_SA1,y
+    bpl @less
+    sta a:seat_seconds - ON_SA1,y
+@less:
+    dey
+    dey
+    bpl :-
+    rts
+@over:
+    lda #$0004
+    sta a:seat_state - ON_SA1
+    sta a:seat_state - ON_SA1 + 2
+    BYTE_A
+    lda #$FF
+    sta <PHASE
+    WORD_A
+    rts
+
 seat:
     ldx a:sa1_pads - ON_SA1,y
     txa
@@ -1291,10 +1369,7 @@ seat:
     bne @wait
     lda a:seat_credits - ON_SA1
     beq @wait
-    phx
-    tyx
-    lda f:$400000 + sa1_pads - ON_SA1,x
-    plx
+    lda a:seat_new,y
     and #$1000                  ; start
     beq @other
     ; in again, with a credit's lives
@@ -1328,29 +1403,36 @@ seat:
     jsr other_character
 @wait:
     lda a:seat_state - ON_SA1,y
-    cmp #$0002
-    bne @done
+    cmp #$0004
+    beq @still
+    cmp #$0008
+    beq @gone
+    lda a:seat_credits - ON_SA1 ; (with a credit it has all the time there is)
+    bne @still
     lda a:seat_frames,y
     dec a
     sta a:seat_frames,y
-    bne @done
+    bne @still
     lda #60
     sta a:seat_frames,y
     lda a:seat_seconds - ON_SA1,y
     dec a
     sta a:seat_seconds - ON_SA1,y
-    bpl @done
+    cmp #$FFFE
+    bne @still
+    lda #OVER_FRAMES_SEAT
+    sta a:seat_frames,y
+    lda #$0008
+    sta a:seat_state - ON_SA1,y
+@still:
+    rts
+@gone:
+    lda a:seat_frames,y
+    dec a
+    sta a:seat_frames,y
+    bne @still
     lda #$0004
     sta a:seat_state - ON_SA1,y
-    ; the other one's too: the game is over
-    lda a:seat_state - ON_SA1
-    and a:seat_state - ON_SA1 + 2
-    cmp #$0004
-    bne @done
-    BYTE_A
-    lda #$FF
-    sta <PHASE
-    WORD_A
     rts
 
 ; an empty seat's left and right: another character, that the other seat has not
@@ -1490,7 +1572,17 @@ show_state:
     sta a:camera_push_x - ON_SA1
     stz <$E6
     stz <$E4
-    ldy #$0000
+    lda <PHASE
+    and #$00FF
+    cmp a:phase_was
+    beq :+
+    sta a:phase_was
+    lda #$0008
+    sta a:phase_new
+:   lda a:phase_new
+    beq :+
+    dec a:phase_new
+:   ldy #$0000
     jsr @seat
     ldy #$0002
     jsr @seat
@@ -1542,8 +1634,77 @@ show_state:
     beq :+                      ; (not in: an empty bar)
     lda a:$001B,x
     and #$00FF
+    bne :+
+    lda a:phase_new             ; (one that the fight has just been given to has none for a moment: what it has kept)
+    beq :+
+    lda a:seat_kept - ON_SA1,y
 :   sta a:seat_vitality - ON_SA1,y
     plx
+    rts
+
+; the frames of who is there from the first: the stage begins with the arcade's RAM as their animations have taken a step
+; already, and one that holds a step for long writes its frame only then. Each takes its step again, has its counters back, and goes on
+; by a step, as in a frame
+held_frames:
+    .a16
+    ldx #OBJECTS + (SLOTS - 1) * $60
+    ldy #2 * SLOTS - 2
+@object:
+    lda a:$0000,x
+    and #$00FF
+    cmp #$0002
+    bcc @next
+    lda a:$0005,x
+    bit #$0080
+    bne @step                   ; (an animation that has just been set begins by itself)
+    pha
+    lda a:$0007,x
+    pha
+    lda a:$0000,x
+    pha
+    phy
+    lda #$0000
+    sta a:slot_shown,y
+    stz a:ENEMY_FRAME
+    BYTE_A
+    stz a:$0006,x
+    stz a:$0008,x
+    dec a:$0007,x
+    jsl animate_far
+    WORD_A
+    ply
+    lda a:ENEMY_FRAME
+    sta a:slot_shown,y
+    lda a:ENEMY_FRAME_BANK
+    sta a:slot_shown_bank,y
+    pla
+    sta a:$0000,x
+    pla
+    sta a:$0007,x
+    pla
+    sta a:$0005,x
+@step:
+    lda a:slot_shown,y
+    sta a:ENEMY_FRAME
+    lda a:slot_shown_bank,y
+    sta a:ENEMY_FRAME_BANK
+    phy
+    BYTE_A
+    jsl animate_far
+    WORD_A
+    ply
+    lda a:ENEMY_FRAME
+    sta a:slot_shown,y
+    lda a:ENEMY_FRAME_BANK
+    sta a:slot_shown_bank,y
+@next:
+    txa
+    sec
+    sbc #$0060
+    tax
+    dey
+    dey
+    bpl @object
     rts
 
 ; the next frame of each object, and where it is on the street, for main.s. DB = 40, the arcade's page
@@ -1563,6 +1724,8 @@ show_objects:
     stz a:shelves_rise - ON_SA1
 .if STAGE = 2
     stz a:boss_pose - ON_SA1
+    stz a:balloon_pose - ON_SA1
+    stz a:balloon_basket
     lda <$76
     and #$00FF
     sta a:park_area - ON_SA1
@@ -1689,11 +1852,44 @@ show_objects:
     lda a:$0004,x               ; its character and animation: what the layers show instead
     and #$7FFF
 .if STAGE = 2
+    cmp #$130F                  ; the opening's balloon, in the layer that will be the boss's (krustyland.py): the basket comes first
+    beq @basket
+    cmp #$220F
+    beq @basket
+    cmp #$120F
+    beq @head
     and #$00FF
     cmp #$009D
     bne :+
     jmp @boss
 :   jmp @drawn
+@basket:
+    and #$0100
+    xba
+    eor #$0001
+    inc a
+    sta a:balloon_basket
+    jmp @painted
+@head:
+    lda a:balloon_basket
+    bne :+
+    lda #$0002
+:   sta a:balloon_pose - ON_SA1
+    lda a:$000C,x
+    xba
+    sec
+    sbc #96
+    sta a:boss_x - ON_SA1
+    lda a:slot_y - ON_SA1,y
+    sec
+    sbc a:slot_z - ON_SA1,y
+    sec
+    sbc a:arcade_y
+    inc a                       ; (its map begins a line under the boss's)
+    sta a:boss_y - ON_SA1
+    lda #$0040
+    sta a:boss_zoom - ON_SA1
+    jmp @painted
 .endif
 .if STAGE = 4
     and #$FCFF                  ; the bar at the end, and its shelves: in the layers (stages.py)
@@ -1913,6 +2109,8 @@ show_objects:
     plb
     lda a:$0008,x
     tay
+    lda a:$0010,x
+    sta f:$400000 + .loword(bottom_edge)
     lda a:$000A,x
     tax
     plb
@@ -1952,6 +2150,17 @@ show_objects:
 @outside:
     jmp @painted
 @seen:
+    ; (nor what is all above it: the players' balloons as they leave)
+    lda a:slot_y - ON_SA1,y
+    sec
+    sbc a:slot_z - ON_SA1,y
+    sec
+    sbc a:sa1_camera_y - ON_SA1
+    clc
+    adc a:bottom_edge
+    clc
+    adc #ABOVE_MARGIN
+    bmi @outside
     lda a:$0009,x               ; 40: it faces left; 20: it is behind the layer B, as in a shop, until it comes out
     and #$0060
     bit #$0020

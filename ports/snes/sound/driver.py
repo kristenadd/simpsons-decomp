@@ -528,6 +528,16 @@ effect_of:
     mov a,x
     lsr a
     mov y,a
+    mov a,!bits+x       ; (one whose ring is still being filled does not age: that can take longer than this)
+    and a,heed
+    bne effect_ages
+    mov a,at0+x
+    cmp a,!starts+x
+    beq effect_ages
+    mov a,#0
+    mov !young+y,a
+    bra effect_next
+effect_ages:
     mov a,!young+y
     cmp a,#24           ; (a tenth of a second at least)
     bcs effect_old

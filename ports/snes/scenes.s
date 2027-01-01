@@ -659,13 +659,14 @@ copy_layer:
     ora work_2_nmi
     ora nmi_place
     sta $2116
+    lda nmi_map
+    sta nmi_from
+    lda nmi_map + 2
+    sta nmi_from + 2
     lda column_job
     asl
-    asl
-    asl
-    asl
-    asl
-    asl                         ; x 64
+    tay
+    lda [nmi_from],y            ; (where the column's is: some are the same)
     clc
     adc nmi_map
     sta $4302

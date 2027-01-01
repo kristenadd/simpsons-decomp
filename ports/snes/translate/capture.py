@@ -111,7 +111,7 @@ PHASES = {3: "stage_3_forest_events stage_3_cemetery_events cemetery_scroll_upda
           7: "stage_7_events stage_over clear_enemy_objects stage_7_scene story_stage_7_end stage_7_end stage_7_next_part",
           8: "stage_8_events stage_over clear_enemy_objects stage_8_start story_burns_robot_entrance story_stage_8_end stage_8_end"}
 for _stage, _routines in PHASES.items():
-    _script, _end = f"stage{_stage}", (11400, 17300, 25554, 23500, 24970, 25500, 25712, 30180)[_stage - 1]
+    _script, _end = f"stage{_stage}", (11400, 17300, 25554, 23500, 24970, 24440, 25712, 30180)[_stage - 1]      # (stage 6's: the bonus round follows)
     CAPTURES[f"{_script}.enemies"] = (_script, _end, 25, UPDATE, 2560)
     CAPTURES[f"{_script}.scenery"] = (_script, _end, 9, ("7C824", "7C826"), 2560)
     CAPTURES[f"{_script}.children"] = (_script, _end, 5, ("7C857", "7C859"), 2560)
@@ -121,6 +121,9 @@ for _stage, _routines in PHASES.items():
     CAPTURES[f"{_script}.check_collisions_late"] = (_script, _end, 9, COLLISIONS, 12000)
     CAPTURES[f"{_script}.animate_enemy"] = (_script, _end, 29, ("7937F", "79381"), 2560)
     CAPTURES[f"{_script}.phases"] = (_script, _end, 9, _routines.split(), 2560)
+# the bonus rounds, which stage 4's program has (bonus.txt)
+for _number, _end in ((1, 4100), (2, 4300)):
+    CAPTURES[f"stage4_bonus{_number}.phases"] = (f"bonus{_number}", _end, 1, f"bonus_{_number}_intro bonus_{_number}_contest".split())
 CAPTURES["stage1.boss"] = ("stage1", 11400, 1, UPDATE, 9150)
 CAPTURES["stage1.stage_over"] = ("stage1", 11400, 1, ("7B126", "7B135"))
 CAPTURES["stage1.stage_players_exit"] = ("stage1", 11400, 1, ("7B136", "7B165"))
@@ -204,7 +207,7 @@ struct Capture
 		if (entries.empty() ? place == call : entries[place] && !inside)
 		{
 			inside = true;
-			reached = !entries.empty() && entries[place]++ < 40;    // (the first of each routine)
+			reached = !entries.empty() && entries[place] <= 40 && entries[place]++ <= 40;    // (the first of each routine)
 			entry = entries.empty() ? 0 : place;
 			stack = g_cpu->s();
 			places.clear();

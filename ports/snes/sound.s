@@ -18,6 +18,7 @@ EFFECT_HALF   = 21              ; the bursts a half of its rings takes: 48 bytes
 MUSIC_HALF    = 42
 EFFECT_FIRST  = 5               ; how many it has before it sounds
 MUSIC_FIRST   = 25
+NOTES_ENOUGH  = 16              ; of a song that begins: no song plays more than one in two frames
 FADE_FRAMES   = 62
 MUSIC         = 4
 .if STAGE = 2
@@ -75,6 +76,7 @@ notes_made:     .res 2          ; the bytes of the next piece that are there,
 notes_until:    .res 2          ; and how many there are to be
 notes_later:    .res 2          ; not 0: they can wait
 notes_piece:    .res 48
+notes_turn:     .res 2
 .ifdef LATE_SONG
 late_left:      .res 2          ; the pieces of the instruments that take others' place: to come,
 late_at:        .res 2
@@ -106,6 +108,9 @@ st_pitch:       .res 6
 st_volume:      .res 6
 st_time:        .res 6          ; the frames it lasts, and its priority until then
 st_priority:    .res 6
+.if STAGE = 1
+name_asked:     .res 2          ; the sound asked for is a name on the select screen
+.endif
 st_half:        .res 6          ; those left of the half,
 st_sent:        .res 6          ; the halves handed over
 st_first:       .res 6
@@ -208,6 +213,7 @@ sound_boot:
     dex
     bpl :-
     stz sound_turn
+    stz notes_turn
     lda #$0003
     sta sound_keep
     stz sound_fade
@@ -483,6 +489,26 @@ ring_pump:
     sbc sound_asked
     and #$00FF
     bne :+
+    ; a song that has just begun is not as hungry as it looks: with NOTES_ENOUGH pieces it can wait for the effects, every other time
+    cpx #MUSIC
+    bne @hungry
+    lda st_kind + MUSIC
+    cmp #$0001
+    bne @hungry
+    lda st_sent + MUSIC
+    bne @hungry
+    lda st_half + MUSIC
+    cmp #MUSIC_HALF - NOTES_ENOUGH + 1
+    bcs @hungry
+    lda st_state
+    ora st_state + 2
+    beq @hungry
+    lda notes_turn
+    eor #$0001
+    sta notes_turn
+    beq @fill
+    jmp @others
+@hungry:
     inc sound_hungry
     bra @fill
 :   cmp #$0002
@@ -832,6 +858,18 @@ play_sound:
     ; an effect: over the one that sounds, if that is not more important
     asl
     tay
+.if STAGE = 1
+    ; the select screen's names: both can be heard at once, as the arcade's
+    lda name_asked
+    beq :+
+    stz name_asked
+    lda st_time,y
+    beq :+
+    ldy #$0002
+    lda #$0000
+    sta st_priority,y
+:
+.endif
     lda f:sound_table + 3,x
     and #$00FF
     cmp st_priority,y

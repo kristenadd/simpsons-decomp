@@ -92,7 +92,24 @@ CARRY_LIVES   = 4               ; its lives,
 CARRY_VITALITY = 8
 CARRY_POINTS  = 12              ; BCD
 CARRY_CREDITS = 16              ; and the credits left
-CARRY_BYTES   = 18
+CARRY_BONUS   = 18              ; which bonus round stage 4's program is to play, or 0 (bonus.s)
+CARRY_BYTES   = 20
+CARRY_KEPT    = 20              ; CREDITS_KEPT: the credits are for stage 1's program too
+CREDITS_KEPT  = $C01D
+SELECT_BUTTON = $2000
+COIN_SOUND    = $0240
+SECOND_SOUND  = $0105
+MOST_CREDITS  = 9
+; CONTINUE? and its seconds: build.py's piece, where the street begins; its pictures, a byte a cell, and a picture as the map has it
+BIG_MAPS      = $7EFC00
+BIG_BUFFER    = $7EFED0
+BIG_TILES_BYTES = 16 * (256 - BIG_TILE)
+BIG_WIDTH     = 26
+BIG_MAPS_BYTES = 3 * BIG_WIDTH + 10 * 64
+BIG_OUTLINE   = $03A0           ; its two colours,
+BIG_LETTER    = $719F
+BIG_WORD_AT   = HUD_MAP + 32 * 6 + 3        ; and where they are
+BIG_DIGITS_AT = HUD_MAP + 32 * 14 + 8
 CARRIED       = $3770           ; (not 0: there is something)
 FULL_VITALITY = $28
 NOBODY        = 4               ; an empty seat's character
@@ -111,6 +128,10 @@ work:           .res 2
 work_2:         .res 2
 oam_at:         .res 2
 sort_last:      .res 2
+post_on:        .res 2      ; the last lamp post's upper part is in the bars' layer
+post_seen:      .res 2
+post_top:       .res 2
+post_at:        .res 2      ; its first place in oam, or FFFF
 behind_car:     .res 2      ; the object's first place in oam if it is behind the police car, or FFFF
 car_left:       .res 2      ; where a cell begins to touch the car, on the screen
 car_top:        .res 2
@@ -176,6 +197,20 @@ over_wait:      .res 2      ; and the frames until the next
 fade_job:       .res 2      ; the NMI: 1 reads the layers' and the sprites' colours to 'faded', 2 writes them
 
 .bss
+big_shown:      .res 2      ; the seconds on the screen, + 1, or 0 (2 in over_on: no glow, but CONTINUE?'s colours)
+big_step:       .res 2      ; 1 the word is there; from 2 on it goes
+big_to:         .res 2      ; rows for the NMI: the video RAM's place,
+big_from:       .res 2      ; where they are, how far apart, their bytes
+big_bank:       .res 2
+big_apart:      .res 2
+big_bytes:      .res 2
+coin_read:      .res 4      ; the NMI: the pads' select on the last frame, and down for two
+coin_down:      .res 2
+coin_count:     .res 2      ; the coins that fell, for take_coins
+coin_fell:      .res 2      ; one was taken
+.ifdef DEMO
+script_down:    .res 2
+.endif
 ; the objects drawn, an entry (2 bytes) each
 slot_frame:     .res 2 * SLOTS      ; the frame its cells in the video RAM are of
 slot_frame_bank: .res 2 * SLOTS
@@ -409,6 +444,24 @@ fast:
     stz $2200
     WIDE
     cli
+.if STAGE = 4
+    lda f:CARRY + CARRY_BONUS
+    beq :+
+    lda #BONUS_SOUNDS
+    sta scene_number
+:
+.endif
+    ; the credits there were, if another stage's program gave way to this one
+.if STAGE = 1
+    lda f:CARRY + CARRY_KEPT
+    cmp #CREDITS_KEPT
+    bne :+
+    lda f:CARRY + CARRY_CREDITS
+    sta seat_credits
+:
+.endif
+    lda #$0000
+    sta f:CARRY + CARRY_KEPT
     jsr sound_boot
     lda #$0000
     jsr unpack_group
@@ -419,6 +472,12 @@ fast:
 again:
 .if STAGE >= 2
     jsr players_in              ; the players come from the stage before
+.if STAGE = 4
+    lda f:CARRY + CARRY_BONUS
+    beq :+
+    jmp bonus_rounds
+:
+.endif
 .elseif .defined(START_AT)
     ; build.py --stage=N: that stage at once, with new players
     ldx #CARRY_BYTES - 2
@@ -435,6 +494,11 @@ new_players:
 START_LIVES = LIVES
 .endif
     .word PICKED / 10, PICKED .MOD 10, START_LIVES, START_LIVES, FULL_VITALITY, FULL_VITALITY, 0, 0, CREDITS
+.ifdef START_BONUS
+    .word START_BONUS           ; (build.py --bonus=N)
+.else
+    .word 0
+.endif
 .elseif .defined(PICKED)
     lda #PICKED / 10            ; build.py --picked=AB: straight to the stage with these two
     sta PICK
@@ -446,6 +510,8 @@ START_LIVES = LIVES
 .else
     lda #$0001                  ; (the select screen, with the first pad's start)
     sta start_pressed
+    lda #$0003
+    sta seat_credits
 .endif
     jsr select_screen
     jsr story
@@ -500,9 +566,18 @@ street_loop:
     cmp #$00FF
     beq @over
 .ifdef NEXT_STAGE
-    jsr players_out             ; on to the next stage
+    jsr players_out             ; on to the next stage, or to the bonus round before it, which is in stage 4's program
+.if STAGE = 1 || STAGE = 6
+    lda #1 + (STAGE = 6)
+    sta f:CARRY + CARRY_BONUS
+    ldx #BLOCKS_EF(4)
+    lda #BLOCKS_CD(4)
+.else
+    lda #$0000
+    sta f:CARRY + CARRY_BONUS
     ldx #BLOCKS_EF(STAGE + 1)
     lda #BLOCKS_CD(STAGE + 1)
+.endif
     jmp leave
 .endif
 .if STAGE = 8
@@ -582,6 +657,8 @@ players_in:
     sta PICK
     lda CARRIED + 4
     sta PICK + 2
+    lda f:CARRY + CARRY_CREDITS
+    sta seat_credits
     rts
 .endif
 
@@ -590,6 +667,10 @@ leave:
     .a16
     pha
     phx
+    lda seat_credits
+    sta f:CARRY + CARRY_CREDITS
+    lda #CREDITS_KEPT
+    sta f:CARRY + CARRY_KEPT
     sei
     BYTE_A
     stz $4200
@@ -667,6 +748,10 @@ street_frame:
 .endif
     jsr draw_objects
     jsr turns_begin             ; (the SA-1 does it during what needs no sprites)
+.if STAGE = 1
+    jsr ask_post
+.endif
+    jsr big_words
     jsr status_bars
     jsr street_sound            ; and on to end_frame
 
@@ -805,6 +890,8 @@ screen_off:
     stz shutter_seen
     stz faces_shown
     stz over_on
+    stz post_on
+    stz post_seen
     stz fade_job
     stz light_level
     stz light_layers
@@ -919,6 +1006,10 @@ title_card:
     stz camera_y
 .if STAGE = 2
     stz ending_shown
+    stz balloon_on
+    stz park_side
+    lda #(LAYER_B_MAP >> 8) | 1
+    sta park_map
 .endif
 .if LATER
     ldx #TEXT_TITLE_0
@@ -1012,6 +1103,7 @@ clear_slots:
     bpl :-
 .if STAGE = 2
     stz boss_pose
+    stz balloon_pose
 .endif
     rts
 
@@ -1026,6 +1118,7 @@ begin_street:
     WORD_A
 .endif
     jsr street_layers
+    jsr big_begin
 .if STAGE = 2
     jsr park_begin
 .endif
@@ -1144,13 +1237,19 @@ game_over:
     .a16
     lda #SONG_OVER
     jsr play_sound
+    stz post_on                 ; (the bars' rows are emptied)
     lda #4                      ; the frames' cells still on their way
     sta title_at
 :   jsr choose_cells
     jsr draw_objects
     jsr word_frame
     bne :-
-    ldx #64 * 6 - 2
+:   jsr big_words               ; (CONTINUE? goes)
+    lda over_on
+    beq :+
+    jsr word_frame
+    bra :-
+:   ldx #64 * 6 - 2
     lda #HUD_BLANK
 :   sta hud_map,x
     dex
@@ -1250,6 +1349,274 @@ over_rows:
     .word OVER_PLACE + 32 * row, .loword(over_map) + 2 * OVER_WIDTH * row, ^over_map, 2 * OVER_WIDTH
 .endrepeat
 OVER_STEP = 5                   ; frames
+
+; CONTINUE?'s tiles to the video RAM, its pictures to where they stay. With the screen off
+big_begin:
+    .a16
+    lda #BIG_GROUP
+    jsr unpack_group
+    lda #$1801
+    sta $4300
+    BYTE_A
+    lda #$80                    ; (the street's columns go down)
+    sta $2115
+    COPY_TO_VIDEO HUD_TILES + 8 * (256 + BIG_TILE), BIG_TO, BIG_TILES_BYTES
+    WORD_A
+    ldx #BIG_MAPS_BYTES - 2
+:   lda f:BIG_TO + BIG_TILES_BYTES,x
+    sta f:BIG_MAPS,x
+    dex
+    dex
+    bpl :-
+    stz big_shown
+    stz big_step
+    rts
+
+; nobody plays: CONTINUE? and the seconds left (fight.s's big_count), a step a frame when the NMI has no cells to copy
+big_words:
+    .a16
+    lda attract_on
+    bne @done
+    lda big_step
+    cmp #$0002
+    bcs @goes
+    lda big_count
+    beq @ends
+    cmp big_shown
+    beq @done
+    lda queued
+    ora late_from
+    bne @done
+    lda over_on
+    bne @here
+    ; its colours, from before its first line on
+    lda #BIG_OUTLINE
+    ldx #BIG_LETTER
+    jsr big_colours
+    BYTE_A
+    lda #HUD_Y + 44
+    sta over_table + 5
+    WORD_A
+    lda #$0002
+    sta over_on
+@done:
+    rts
+@here:
+    lda big_step
+    bne @seconds
+    inc big_step
+    jmp big_word
+@seconds:
+    lda big_count
+    sta big_shown
+    jsr big_digits
+    lda #SECOND_SOUND
+    jmp play_sound
+
+@ends:
+    lda over_on
+    cmp #$0002
+    bne @done
+@goes:
+    lda queued
+    ora late_from
+    bne @done
+    lda big_step
+    inc big_step
+    cmp #$0002
+    bcs :+
+    ldx #$0002
+    stx big_step
+    stz big_shown
+    jmp big_blank
+:   bne :+
+    lda f:hud_palettes + 2 * 13 ; the bars' colours on every line,
+    ldx hud_palettes + 2 * 14
+    jmp big_colours
+:   cmp #$0004                  ; for a screen, then no more
+    bcc @done
+    stz big_step
+    stz over_on
+    BYTE_A
+    lda #HUD_Y + 60
+    sta over_table + 5
+    WORD_A
+    rts
+
+; the HDMA's colours below the bars: A, X, and the bars' above
+big_colours:
+    .a16
+    sta over_table + 13
+    stx over_table + 18
+    lda f:hud_palettes + 2 * 13
+    sta over_table + 3
+    lda f:hud_palettes + 2 * 14
+    sta over_table + 8
+    rts
+
+big_word:
+    .a16
+    ldx #$0000
+    txy
+    lda #3 * BIG_WIDTH
+    jsr big_cells
+    lda #BIG_WORD_AT
+    sta big_to
+    lda #2 * BIG_WIDTH
+    sta big_bytes
+    sta big_apart
+    ldx #$0003
+    bra big_rows_here
+
+; the seconds A - 1, two digits
+big_digits:
+    .a16
+    dec a
+    stz big_from                ; (the tens)
+:   cmp #10
+    bcc :+
+    sbc #10
+    inc big_from
+    bra :-
+:   ldy #2 * 8
+    jsr big_digit
+    lda big_from
+    bne :+
+    lda #$FFFF                  ; (none)
+:   ldy #$0000
+    jsr big_digit
+    lda #BIG_DIGITS_AT
+    sta big_to
+    lda #2 * 16
+    sta big_bytes
+    sta big_apart
+    ldx #$0008
+big_rows_here:
+    lda #.loword(BIG_BUFFER)
+    sta big_from
+    lda #^BIG_BUFFER
+    sta big_bank
+    ; falls through
+
+; X rows for the next vertical blank
+big_rows:
+    .a16
+    stx work
+    ldy queued
+@row:
+    lda big_to
+    sta cells_queue,y
+    clc
+    adc #32
+    sta big_to
+    lda big_from
+    sta cells_queue + 2,y
+    clc
+    adc big_apart
+    sta big_from
+    lda big_bank
+    sta cells_queue + 4,y
+    lda big_bytes
+    sta cells_queue + 6,y
+    tya
+    clc
+    adc #$0008
+    tay
+    dec work
+    bne @row
+    sty queued
+    rts
+
+big_blank:
+    .a16
+    lda #^big_nothing
+    sta big_bank
+    stz big_apart
+    lda #.loword(big_nothing)
+    sta big_from
+    lda #BIG_WORD_AT
+    sta big_to
+    lda #2 * BIG_WIDTH
+    sta big_bytes
+    ldx #$0003
+    jsr big_rows
+    lda #BIG_DIGITS_AT
+    sta big_to
+    lda #2 * 16
+    sta big_bytes
+    ldx #$0008
+    bra big_rows
+big_nothing:
+.repeat BIG_WIDTH
+    .word HUD_BLANK
+.endrepeat
+
+; the digit A (FFFF none), 8 rows of 8 cells, to the buffer's place Y
+big_digit:
+    .a16
+    ldx #$0008
+    stx drawn
+    cmp #$FFFF
+    bne :+
+    lda #$0000
+    dec drawn                   ; (7: nothing but blanks)
+:   xba
+    lsr
+    lsr
+    clc
+    adc #3 * BIG_WIDTH
+    tax
+    lda #$0008
+    sta work_2
+@row:
+    lda drawn
+    lsr
+    lda #$0008
+    bcs @none
+    jsr big_cells
+@next:
+    tya
+    clc
+    adc #2 * 8
+    tay
+    dec work_2
+    bne @row
+    rts
+@none:
+    sta work
+    phx
+    tyx
+:   lda #HUD_BLANK
+    sta f:BIG_BUFFER,x
+    inx
+    inx
+    dec work
+    bne :-
+    txy
+    plx
+    bra @next
+
+; A cells of the pictures from X on, as the map has them, to the buffer from Y on
+big_cells:
+    .a16
+    sta work
+@cell:
+    lda f:BIG_MAPS,x
+    and #$00FF
+    beq :+
+    ora #$2D00
+    bra :++
+:   lda #HUD_BLANK
+:   phx
+    tyx
+    sta f:BIG_BUFFER,x
+    plx
+    inx
+    iny
+    iny
+    dec work
+    bne @cell
+    rts
 ; lines, twice the colour's number, the colour
 over_table_start:
     .byte 1, 13, 13
@@ -1291,7 +1658,19 @@ read_pads:
     sta pads
     lda f:demo_script + 4,x
     sta pads + 2
-    rts
+.ifdef DEMO
+    ; (its select is a coin too)
+    ora pads
+    and #SELECT_BUTTON
+    pha
+    eor script_down
+    and 1,s
+    beq :+
+    inc coin_count
+:   pla
+    sta script_down
+.endif
+    bra take_coins
 @real:
     BYTE_A
 :   lda $4212
@@ -1302,6 +1681,27 @@ read_pads:
     sta pads
     lda $421A
     sta pads + 2
+    ; falls through
+
+; a coin that fell: a credit more, and its sound. X and Y stay
+take_coins:
+    .a16
+    lda coin_count
+    beq @none
+    dec coin_count
+    lda seat_credits
+    cmp #MOST_CREDITS
+    bcs @none
+    inc seat_credits
+    lda #$0001
+    sta coin_fell
+    phx
+    phy
+    lda #COIN_SOUND
+    jsr play_sound
+    ply
+    plx
+@none:
     rts
 
 demo_begin:
@@ -2176,7 +2576,19 @@ draw_object:
     lda #$FFFF
     sta behind_car
 .if STAGE = 1
+    sta post_at
+    lda slot_x,x
+    cmp #POST_X
+    bne :+
     lda slot_y,x
+    cmp #POST_Y
+    bne :+
+    inc post_seen               ; (it is not always there)
+    lda post_on
+    beq :+
+    lda oam_at
+    sta post_at
+:   lda slot_y,x
     cmp #CAR_Y
     bcs :+
     cmp #CAR_TOP - 15           ; (farther than that its feet are above the car)
@@ -2238,7 +2650,10 @@ object_done:
     jsr remap_sprites
 :
 .if STAGE = 1
-    lda behind_car
+    lda post_at
+    bmi :+
+    jsr post_cells
+:   lda behind_car
     bpl behind_the_car
 .endif
     rts
@@ -2515,6 +2930,71 @@ ask_shutter:
 .endif
 
 .if .not LATER
+
+.if STAGE = 1
+; the last lamp post's upper part, at the screen's right side once the camera has come to its end, in the bars' layer: a line of the
+; bars' faces, two clouds and the post has more sprites than the console shows (convert.py)
+POST_ROWS = 6
+ask_post:
+    .a16
+    lda post_on
+    bne @done
+    lda post_seen
+    beq @done
+    lda camera_x
+    cmp #CAMERA_LAST
+    bne @done
+    lda late_from
+    ora queued
+    bne @done
+    lda #POST_TOP
+    sta post_top
+    sta hud_map + 62
+    lda #POST_WORD
+.repeat POST_ROWS - 1, row
+    sta hud_map + 64 * (row + 1) + 62
+.endrepeat
+    inc hud_dirty
+    ; and the 4 lines above the bars: the map's last row
+    lda #HUD_MAP + 32 * 31 + 31
+    sta cells_queue
+    lda #post_top
+    sta cells_queue + 2
+    stz cells_queue + 4
+    lda #$0002
+    sta cells_queue + 6
+    lda #$0008
+    sta queued
+    inc post_on
+@done:
+    rts
+
+; the post's sprites that this is instead of, from post_at on: below the screen
+post_cells:
+    .a16
+    tax
+    BYTE_A
+@cell:
+    cpx oam_at
+    bcs @done
+    lda oam + 1,x
+    cmp #HUD_Y + 8 * POST_ROWS - 16
+    bcc :+
+    cmp #$F0
+    bcc @next
+:   lda #$F0
+    sta oam + 1,x
+@next:
+    inx
+    inx
+    inx
+    inx
+    bra @cell
+@done:
+    WORD_A
+    rts
+.endif
+
 ; the light: off when the boss comes, on the street until it lands and on the sky until it is beaten
 light:
     .a16
@@ -2894,27 +3374,38 @@ status_bar:
     lda work_2
     cmp #$0004
     bne @piece
-    ; an empty seat's words, under its bar: 10 letters
+    ; an empty seat's words, under its bar: 11 letters
     ldx #TEXT_NONE
     lda seat_state,y
     beq @words
     ldx #TEXT_NO_CREDIT
     lda seat_credits
+    bne @start
+    lda seat_state,y
+    cmp #$0004
     beq @words
+    ldx #TEXT_CONTINUE
+    cmp #$0002
+    beq @words
+    ldx #TEXT_NO_TIME
+    bra @words
+@start:
     ldx #TEXT_START
     lda frame_count
     and #$0020
     beq @words
-    lda seat_state,y
-    cmp #$0002
-    bne @words
-    ldx #TEXT_CONTINUE
+    ldx #TEXT_NONE
 @words:
     lda text_at
     clc
     adc #64 * 3 - 2 * (HUD_BAR_COLUMN + 4)
-    sta text_at                 ; (its fifth row's first column)
-    lda #$000A
+    sta text_at                 ; (its fifth row's first column,
+    tya
+    beq :+
+    dec text_at                 ; the second seat's one before: there are 11 to the side)
+    dec text_at
+:
+    lda #$000B
     ; falls through
 
 ; A letters of the table 'texts' at X, on the bars' map at text_at. Y: the seat
@@ -2925,21 +3416,29 @@ put_words:
     and #$00FF
     cmp #$00FE
     bcc @letter
-    beq @tens
-    lda seat_seconds,y          ; the seconds it has
-    inc a
-    cmp #10
-    bcc :+
-    lda #$0000
-:   inc a
-    bra @letter
-@tens:
+    ; FE the tens, FF the ones of the seconds it has
+    pha
     lda seat_seconds,y
-    cmp #$0009
-    bne :+
-    lda #$0002
+    inc a
+    bpl :+
+    lda #$0000
+:   stz drawn
+:   cmp #10
+    bcc :+
+    sbc #10
+    inc drawn
+    bra :-
+:   sta work_2
+    pla
+    lsr
+    lda work_2
+    bcs @digit
+    lda drawn
+    bne @digit
+    lda #HUD_BLANK - $20FF
     bra @letter
-:   lda #HUD_BLANK - $20FF
+@digit:
+    inc a
 @letter:
     clc
     adc #$20FF
@@ -2973,10 +3472,13 @@ nmi_fast:
     plb
     lda $4210
     WORD_A
+.if STAGE = 1
     lda reel_on
     beq :+
     jmp reel_nmi
-:   lda trapped_at
+:
+.endif
+    lda trapped_at
     beq :+
     BYTE_A                  ; the arcade's code came to some that is not translated: the back turns red (fight.s)
     lda #$80
@@ -3015,6 +3517,12 @@ nmi_fast:
     jsr copy_cycle
 .endif
     jsr copy_scene_palettes
+.if STAGE = 4
+    lda bonus_on
+    beq :+
+    jmp bonus_vblank
+:
+.endif
 .else
     jsr copy_sprite_palettes
 .endif
@@ -3134,6 +3642,8 @@ nmi_fast:
 :   sta $420C
 .if STAGE = 8
     lda front_map
+.elseif STAGE = 2
+    lda park_map
 .else
     lda #(LAYER_B_MAP >> 8) | 1
 .endif
@@ -3145,6 +3655,35 @@ nmi_fast:
     inc frame_count
 @late:
 nmi_done:
+    ; the coins: each pad's select, when it is down for two frames
+    BYTE_A
+:   lda $4212
+    lsr
+    bcs :-
+    WORD_A
+    lda $421A
+    and #SELECT_BUTTON
+    lsr
+    sta coin_read + 2
+    lda $4218
+    and #SELECT_BUTTON
+    ora coin_read + 2
+    tax
+    and coin_read
+    stx coin_read
+    pha
+    eor coin_down
+    and 1,s
+    beq @no_coin
+    bit #SELECT_BUTTON
+    beq :+
+    inc coin_count
+:   bit #SELECT_BUTTON / 2
+    beq @no_coin
+    inc coin_count
+@no_coin:
+    pla
+    sta coin_down
     plb
     pld
     ply
@@ -3221,6 +3760,8 @@ copy_colours:
     .a16
     lda over_on
     beq @fading
+    cmp #$0002
+    beq @fading                 ; (CONTINUE?'s: big_words)
     dec over_wait
     bne :+
     lda #OVER_STEP
@@ -3493,13 +4034,26 @@ sa1_start:
     WORD_A
 @job:
     lda f:SA1_JOB
+.if STAGE = 4
+    bne :+
+    jsr scale_step              ; (a bonus round's heads)
+    bra @job
+:   cmp #JOB_BONUS
+    bne :+
+    jsr update_bonus
+    bra @done
+:
+.else
     beq @job
+.endif
     cmp #JOB_FRAME
     beq :+
     cmp #JOB_GATHER
     beq @gather
+.if STAGE = 1
     cmp #JOB_REEL
     beq @reel
+.endif
     cmp #JOB_UNPACK
     beq @unpack
     cmp #JOB_TURNS
@@ -3513,9 +4067,11 @@ sa1_start:
     lda f:UNPACK_GROUP
     jsr bring_group
     bra @done
+.if STAGE = 1
 @reel:
     jsr unpack_reel
     bra @done
+.endif
 @turns:
     jsr take_turns
     bra @done
@@ -3684,6 +4240,9 @@ turn_rows:
 .else
 .include "gorge.s"
 .endif
+.endif
+.if STAGE = 4
+.include "bonus.s"
 .endif
 .elseif STAGE = 2
 .include "park.s"

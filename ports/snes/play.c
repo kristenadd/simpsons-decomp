@@ -5,7 +5,9 @@
    With COPIES=1 what each frame copies to the video RAM, a sum of each 64 bytes, 0 for zeros: to compare two cartridges.
    With DRY=1 each sound asked for, and each frame a ring of the sound is behind.
    With FLOOR=N the floor map and the objects are printed every N frames; with CROWD=1, each frame's cells past a line's limit.
+   With NO_COINS=1 nobody presses select, so that the game is over when the credits are.
    With LIVES=N the players have N each, when it begins at a stage after the first.
+   With BONUS=N, in stage 4's program, it begins at the bonus round 1 or 2 (main.s's CARRY_BONUS).
    With BOT=FILE in the environment the players go for the nearest goon and hit it, and what they press is written to FILE
    as main.s's demo_script has it (demo.inc is one of these); with PADS=FILE the random ones are.
    The two CPUs, the console's and the SA-1, are check.c's, run in turns by their clocks (without what they wait for each
@@ -29,11 +31,16 @@ static uint8_t registers[0x10000];
 static int program_changes;     /* another stage's program from here on: its symbols are to be read */
 static const char block_stages[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
 static int program_block(void) { return g_blocks[0] & 0x80 ? g_blocks[0] & 7 : 0; }
-static uint32_t symbol(const char *path, const char *wanted)
+static uint32_t symbol_if(const char *path, const char *wanted)
 {
 	FILE *f = fopen(path, "r"); long value; char name[128]; uint32_t found = 0;
 	while (fscanf(f, "al %lx .%127s\n", &value, name) == 2) if (!strcmp(name, wanted)) found = (uint32_t)value;
 	fclose(f);
+	return found;
+}
+static uint32_t symbol(const char *path, const char *wanted)
+{
+	const uint32_t found = symbol_if(path, wanted);
 	if (!found) { fprintf(stderr, "no %s\n", wanted); exit(2); }
 	return found;
 }
@@ -76,6 +83,7 @@ static int also(void)
 		case 0x6B: if (PB == cells_at >> 16 && PC < (cells_at & 0xFFFF) + 0x400) cell_done(); PC++; in(2); PC = (pull16() + 1) & 0xFFFF; PB = pull(); return 1;                 /* RTL */
 		case 0x9A: PC++; in(1); S = X; return 1;
 		case 0x5B: PC++; in(1); D = C; nz(D, 1); return 1;
+		case 0x7B: PC++; in(1); C = D; nz(C, 1); return 1;
 		case 0x0B: PC++; in(1); push16(D); return 1;
 		case 0x2B: PC++; in(2); D = pull16(); nz(D, 1); return 1;
 		case 0x4B: PC++; in(1); push(PB); return 1;
@@ -223,7 +231,8 @@ static uint32_t bot(int p, uint32_t me, long frame, uint32_t chance)
 		if (away < best) { best = away; dx = ex - x; dy = ey - y; }
 	}
 	uint32_t pad = 0;
-	if (ram[me] < 2 && chance % 200 == 0) return 0x1000;        /* in again */
+	if (ram[me] < 2 && chance % 200 == 0) return 0x1000;        /* in again, */
+	if (ram[me] < 2 && chance % 200 == 1 && !getenv("NO_COINS")) return 0x2000;     /* for a coin */
 	/* round what is in its way: up or down for a while when it does not get on */
 	static int was_x[2], was_y[2], still[2]; static long round[2];
 	if (x == was_x[p] && y == was_y[p]) still[p]++; else still[p] = 0;
@@ -251,7 +260,7 @@ int main(int argc, char **argv)
 	uint32_t trapped, nmi_at, wait_at, at_left, ready_at, at_x, at_y, at_oam, at_wanted, at_shown, at_late, at_camera, at_phase, at_play, at_who, spin_at; long outside = 0;
 #define READ_SYMBOLS() do { trapped = symbol(symbols, "trapped_at"); nmi_at = symbol(symbols, "nmi_fast"); wait_at = symbol(symbols, "frame_wait") & 0xFFFF; at_left = symbol(symbols, "st_left"); \
 	ready_at = symbol(symbols, "frame_count") - 2; at_x = symbol(symbols, "slot_x"); at_y = symbol(symbols, "slot_y"); at_oam = symbol(symbols, "oam"); at_wanted = symbol(symbols, "slot_wanted"); \
-	at_shown = symbol(symbols, "slot_frame"); at_late = symbol(symbols, "late_end"); at_camera = symbol(symbols, "camera_x"); at_phase = symbol(symbols, "stage_phase"); at_play = symbol(symbols, "play_sound"); at_who = symbol(symbols, "seat_who"); spin_at = symbol(symbols, "reel_spin") & 0xFFFF; } while (0)
+	at_shown = symbol(symbols, "slot_frame"); at_late = symbol(symbols, "late_end"); at_camera = symbol(symbols, "camera_x"); at_phase = symbol(symbols, "stage_phase"); at_play = symbol(symbols, "play_sound"); at_who = symbol(symbols, "seat_who"); spin_at = symbol_if(symbols, "reel_spin") & 0xFFFF; } while (0)
 	READ_SYMBOLS();
 	const char *own = strstr(symbols, ".lbl"); const int begins = own - symbols > 2 && own[-2] == '_' && own[-1] >= '2' && own[-1] <= '8' ? own[-1] - '0' : 1;
 	const int trace = getenv("TRACE") != NULL;
@@ -271,8 +280,8 @@ int main(int argc, char **argv)
 	{
 		static uint8_t second[4] = { 0x87, 4, 5, 6 }; for (int i = 0; i < 8; i++) if (block_stages[i] == begins) second[0] = (uint8_t)(0x80 | i); memcpy(g_blocks, second, 4);
 		/* the players as main.s's CARRY has them: their characters, 2 lives, all their vitality, no points; 3 credits */
-		const uint16_t carry[9] = { pick ? pick[0] - '0' : 2, pick ? pick[1] - '0' : 1, lives, lives, 0x28, 0x28, 0, 0, 3 };
-		for (int i = 0; i < 9; i++) { wram[0x1FF00 + 2 * i] = (uint8_t)carry[i]; wram[0x1FF01 + 2 * i] = (uint8_t)(carry[i] >> 8); }
+		const uint16_t carry[10] = { pick ? pick[0] - '0' : 2, pick ? pick[1] - '0' : 1, lives, lives, 0x28, 0x28, 0, 0, 3, getenv("BONUS") ? (uint16_t)atoi(getenv("BONUS")) : 0 };
+		for (int i = 0; i < 10; i++) { wram[0x1FF00 + 2 * i] = (uint8_t)carry[i]; wram[0x1FF01 + 2 * i] = (uint8_t)(carry[i] >> 8); }
 	}
 	on_sa1 = 0; PB = 0; PC = rom[half_of(0) + 0x7FFC] | rom[half_of(0) + 0x7FFD] << 8; M = 1; S = 0x1FF; D = 0; DB = 0;
 	/* the script of a later stage's game has the pads each time its program reads them, to play the same there */
@@ -366,10 +375,11 @@ int main(int argc, char **argv)
 		for (int p = 0; p < 2; p++)
 		{
 			random = random * 1103515245u + 12345; const uint32_t r = random >> 12;
-			static uint32_t held[2]; static int until[2];
+			static uint32_t held[2]; static int until[2], coin[2];
 			if (until[p]-- <= 0) { held[p] = (r & 3) == 0 ? 0x0100 : (r & 3) == 1 ? 0x0200 : (r & 3) == 2 ? 0x0100 : 0; if ((r >> 2 & 3) == 0) held[p] |= 0x0400; if ((r >> 2 & 3) == 1) held[p] |= 0x0800; until[p] = (int)(r >> 4 & 63); }
 			random = random * 1103515245u + 12345;
-			pad[p] = held[p] | ((random >> 16 & 255) < active ? 0x4000 : 0) | ((random >> 24 & 255) < active / 6 ? 0x8000 : 0) | ((random >> 8 & 255) == 7 ? 0x1000 : 0);     /* (start: in again) */
+			if (--coin[p] < -2 && (random >> 8 & 255) == 9 && !getenv("NO_COINS")) coin[p] = 4;      /* (down for two frames at least) */
+			pad[p] = held[p] | ((random >> 16 & 255) < active ? 0x4000 : 0) | ((random >> 24 & 255) < active / 6 ? 0x8000 : 0) | ((random >> 8 & 255) == 7 ? 0x1000 : 0) | (coin[p] > 0 ? 0x2000 : 0);     /* (start: in again; select: a coin) */
 		}
 		if (script && (!bots || word(at_camera) > boss_at)) { static uint32_t kept[2]; if (frame % 3 == 0) { kept[0] = pad[0]; kept[1] = pad[1]; } pad[0] = kept[0]; pad[1] = kept[1]; }      /* (a short script) */
 		if (script)

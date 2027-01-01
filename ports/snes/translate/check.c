@@ -289,6 +289,11 @@ static void move_scripts(uint8_t *work)
 	for (uint32_t o = 0xA40; o < 0x1700; o += 0x60) for (int k = 0x2A; k <= 0x2E; k += 4)
 		work[o + (uint32_t)k] = (uint8_t)(moved(31, (uint32_t)(work[o + (uint32_t)k] << 8 | work[o + (uint32_t)k + 1])) >> 8);
 }
+/* the results' places in their texts, in the bonus rounds (43), whose objects have other things where the scripts' are */
+static void move_texts(uint8_t *work)
+{
+	for (uint32_t o = 0xF80; o < 0x1280; o += 0xC0) work[o + 0x43] = (uint8_t)(moved(16, (uint32_t)(work[o + 0x43] << 8 | work[o + 0x44])) >> 8);
+}
 static void move_players_scripts(uint8_t *work)
 {
 	/* (and whoever else it moves: their own code, of other banks, has no pointer there) */
@@ -377,7 +382,8 @@ int main(int argc, char **argv)
 		static const uint8_t goon[] = { 0, 2, 3, 22, 29, 31, 37, 44, 63, 233, 235 };
 		const int known = x >= 0x5280 ? x < 0x5640 || type == 0 : x >= 0x4F80 ? memchr(goon, (int)type, sizeof(goon)) != NULL : type == 10;
 		if (head[0] < from) { foreign++; continue; }
-		if (scripts || phases) { move_scripts(pre + 12); move_scripts(post + 12); }
+		if (phases && strstr(argv[5], "bonus")) { move_texts(pre + 12); move_texts(post + 12); }
+		else if (scripts || phases) { move_scripts(pre + 12); move_scripts(post + 12); }
 		else
 		{
 			move_pointers(pre + 12); move_pointers(post + 12);
@@ -412,6 +418,7 @@ int main(int argc, char **argv)
 			continue;
 		}
 		total += clocks; if (clocks > worst) worst = clocks;
+		const int camera = phases && !strcmp(listed[which], "cemetery_scroll_update");
 		int differences = 0; char text[400] = ""; size_t at = 0;
 		if (fault || PC != 0xFFFF) { differences = 1; at += (size_t)snprintf(text + at, sizeof(text) - at, " fault %d at %04X", fault, PC); }
 		else
@@ -420,6 +427,8 @@ int main(int argc, char **argv)
 			{
 				/* the palette's effects are left out (by_hand.s): what they count with. And the players' tables are 1000 lower
 				   in the window (translate.py, MOVED): the pointer a second sprite (4AA0 and each C0 on) keeps at 64 - 60 */
+				/* (the cemetery's camera is the console's own, own_3.s: the arcade's variables of it, and its scratch) */
+				if (camera && (a == 0x4866 || a == 0x4892 || a == 0x489C || a == 0x489D || a == 0x48A5 || (a >= 0x48A9 && a < 0x48E8) || (a >= 0x48F0 && a < 0x4900))) continue;
 				if (plays && (a == 0x487F || (a >= 0x48E8 && a < 0x48EB))) continue;
 				if ((shades || type == 31 || (every && (type == 5 || type == 25 || (type == 32 && STAGE_5) || (type == 55 && x < 0x5280 && STAGE_7)))) && (a == 0x487F || a == 0x487E || (a >= x + 0x53 && a < x + 0x57) || (a >= 0x48E8 && a < (shades ? 0x48FC : 0x48F0)))) continue;      /* (boss_shade_by_vitality's own) */
 				if (shades && (a == 0x487F || a == 0x48F0 || a == 0x48F1)) continue;

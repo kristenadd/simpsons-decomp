@@ -66,7 +66,7 @@ EVERYWHERE = (0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0E, 
 LATER = {
     3: (0x13, 0x82, 0x83, 0x84, 0x87, 0x91, 0x93, 0x97, 0x9A, 0x9B, 0x9C, 0xB6, 0xC3, 0xC4, 0xC6, 0xCF),
     5: (0x11, 0x82, 0x85, 0x89, 0x8B, 0x8D, 0x9C, 0x9F, 0xA2, 0xA4, 0xA6, 0xA9, 0xAF, 0xB6),
-    6: (0x0A, 0x0B, 0x0C, 0x0D, 0x12, 0xB7, 0xB8, 0xB9, 0xBA, 0xBB, 0xBC, 0xBD, 0xBE, 0xBF, 0xC0, 0xC1, 0xC7, 0xD0, 0xD1, 0xD7),
+    6: (0x12, 0xB7, 0xB8, 0xB9, 0xBA, 0xBB, 0xBC, 0xBD, 0xBE, 0xBF, 0xC0, 0xC1, 0xC7, 0xD0, 0xD1, 0xD7),
     7: (0x12, 0x13, 0x82, 0x83, 0x84, 0x85, 0x8F, 0x9C, 0xA1, 0xA3, 0xA4, 0xAA, 0xB3, 0xCC),
     8: (0x11, 0x13, 0x14, 0x9C, 0xA4, 0xAA, 0xCC, 0xCD, 0xCE, 0xD2, 0xD3, 0xD4),
     4: (0x83, 0x84, 0x85, 0x87, 0x8A, 0x8C, 0x8E, 0x92, 0x9E, 0xAA, 0xB6, 0xCB, 0xD6),
@@ -98,6 +98,17 @@ if STAGE > 1:
     SELECT, STORY = {}, {}
 
 
+# and the bonus rounds', which stage 4's program has: a window of their own in the place of the stage's (../bonus.py)
+BONUS = {}
+if STAGE == 4:
+    BONUS = {f"b{character:02x}": (character, OWN.get(character), wanted) for character, wanted in (
+        *((head, {0x01, 0x02, 0x03, 0x05, 0x06, 0x08, 0x09, 0x0A, 0x0B, 0x0F, 0x10, *range(0x11, 0x17)}) for head in range(0x0A, 0x0E)),
+        (0x0E, {0x01, 0x02, 0x03, *range(0x06, 0x0F), *range(0x10, 0x15), 0x29, 0x2A, 0x2B, 0x2C, 0x2E, 0x3B, 0x3C, 0x40, 0x41, 0x45, 0x46, 0x47, 0x48}),
+        (0x80, {0x0D, 0x0E}), (0x90, {0x13}), (0xA4, {0x08}))}
+
+IN_LAYER = {f"b{head:02x}": {0x08, 0x09} for head in range(0x0A, 0x0E)}         # (their faces there, which a layer shows: of these a frame has a cell alone)
+
+
 # all of a character's, without what the arcade has between their steps (its sprites' lists): the cartridge's RAM has 64 KB for them
 SETS = {name: (character, own, range(0x80) if wanted is None else wanted) for name, (character, own, wanted) in SETS.items()}
 
@@ -110,7 +121,7 @@ def read(image, name, character=None, own=None, wanted=None):
     """(the bank's place, the window's part its list and steps are in, {place of a step's address: the sprites' place in
     the window}, {that place: count}, {a wanted animation: its steps' part}); with animations wanted, theirs alone"""
     if name is not None:
-        character, _, wanted = {**SETS, **SELECT, **STORY}[name]
+        character, _, wanted = {**SETS, **SELECT, **STORY, **BONUS}[name]
     entry = 0x7E5F3 + 2 * (character & 0x7F) if character & 0x80 else 0x7E5C9 + 2 * character
     bank = image[entry] * 0x2000
 
@@ -143,13 +154,13 @@ def read(image, name, character=None, own=None, wanted=None):
     return bank, range(table, last), steps, frames, parts
 
 
-def windows(image, place_of, bank_of):
+def windows(image, place_of, bank_of, sets=None):
     """The assembly of the lists and steps; place_of(name, place) is what a step holds for a frame, bank_of(name) the
     bank it is in. By an object's character: how far its set's places are from the arcade's, its list of animations
     (0: a set that is not here), and the bank. And how many bytes it is"""
     lines, tables = [], {"SET": [0] * 256, "LIST": [0] * 256, "BANK": [0] * 256}
     at = START
-    for name, (character, _, _) in SETS.items():
+    for name, (character, _, _) in (sets or SETS).items():
         bank, part, steps, _, wanted = read(image, name)
         if wanted:
             # a list of its own, where the animations that are not wanted have 0, and the others' steps alone

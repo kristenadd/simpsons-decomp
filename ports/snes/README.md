@@ -1,7 +1,7 @@
 # The Super Nintendo port
 
-The whole game for two players but for its two bonus rounds: the attract mode, the select screen with all four characters, the
-jewelry store, the eight stages with their goons, scenery, bosses and closing scenes, the end with the staff's names, continue
+The whole game for two players: the attract mode, the select screen with all four characters, the jewelry store, the eight
+stages with their goons, scenery, bosses and closing scenes, the two bonus rounds, the end with the staff's names, continue
 and game over, with music and effects. The players, the enemies, the scenery, the bosses and the scenes are the arcade's own
 code, translated to the 65816; it runs on an SA-1, the coprocessor in the cartridge, while the console draws. It is made from
 the 2 players World version (`simpsons2p`). It has run in emulators (mednafen's snes_faust and snes) and in `play.c`, never on
@@ -10,6 +10,7 @@ a console.
     python tools/extract_assets.py --set simpsons2p --version-of assets
     python ports/snes/build.py              # build/snes/simpsons.sfc
     python ports/snes/build.py --stage=5    # the same cartridge, but it goes straight to stage 5 (simpsons_stage5.sfc)
+    python ports/snes/build.py --bonus=1    # straight to a bonus round: 1 the balloons', 2 the slaps' (simpsons_bonus1.sfc)
     python ports/snes/build.py --picked=03  # straight to the stage: 1P Marge, 2P Lisa (0 Marge, 1 Homer, 2 Bart, 3 Lisa, 4 nobody)
     python ports/snes/build.py --lives=9    # with --picked or --stage: the lives each has
     python ports/snes/build.py --demo       # straight to stage 1, Bart and Homer, with its pads scripted (demo.inc)
@@ -29,18 +30,23 @@ The options go together. It needs cc65 (`ca65`, `ld65`), a C and a C++ compiler,
 ## What runs
 
 - The attract mode, round and round: the opening with the family, a game that plays itself (Bart and Homer, demo.inc's
-  pads), the title, the ranking. Start shows the title's PRESS START, and start again the select screen.
+  pads), the title, the ranking. Select on either pad is the coin slot: up to 9 credits, from 0. A coin or Start shows the title
+  screen, which says INSERT COIN, or PRESS START and the credits; Start takes a credit and shows the select screen.
 - The select screen: 1P begins on Marge, 2P on the next one free, or on Lisa if alone; left and right change, any button (or start) takes.
   The other can come in with start until the first has gone on. After 10 seconds the character shown is taken.
 - How it began: Smithers comes out of the jewelry store, the diamond flies into Maggie's mouth, he carries her off. Any
   button goes on to the title card.
 - Each stage's phases in the arcade's order: title card, opening, play, stage over, exit, closing scene. Then the next stage;
   after the eighth the end's pictures, the staff's names (start leaves them) and the attract mode.
-- Pad 1 is 1P and pad 2 is 2P, whoever they took. Y or X attacks, B or A jumps, Start joins or continues; before that, left
-  and right change the character of a seat with nobody in it.
+- The bonus rounds, after stage 1 (pump up a balloon) and after stage 6 (slap yourself awake): how it is played on
+  Krusty's television, the contest of all four, the results with their points (the round's alone, as in the arcade: no score gets them) and, after the second, the way home. A button leaves the first and the last of these.
+- Pad 1 is 1P and pad 2 is 2P, whoever they took. Y or X attacks, B or A jumps, Select inserts a coin, Start joins or continues with a credit; before
+  that, left and right change the character of a seat with nobody in it.
+- Who has no lives left has 20 seconds to insert a coin and press Start, counted in that seat's bar. When nobody plays any more
+  the arcade's large CONTINUE? and its seconds are there, which Y or X makes shorter; at 0 the game is over. What credits are left stay.
 - The goons where a stage's own list puts them, with the camera held until enough are beaten; what they and the players can
   use, open, throw and eat; the bosses with their forms.
-- The status bars: faces, vitality, lives, points and credits, "PUSH START" and the continue's countdown.
+- The status bars: faces, vitality, lives, points and credits, "PUSH START", "INSERT COIN" and the continue's countdown.
 - GAME OVER in the arcade's letters, over the game that plays itself (which has effects and no music, as the arcade's) and
   when the players are out, with the street going dark. It is in the bars' layer; an HDMA gives its two colours, line by
   line, the arcade's glow.
@@ -53,9 +59,10 @@ sound over. From stage 3 on a stage is data (`stages.py`) for one program (`scen
 | stage | what it has of its own here |
 |---|---|
 | 1 | the parked police car and the garage's shutter in the layers, so that they hide who is behind them |
-| 2 Krustyland (`park.s`, `krustyland.py`) | the boss, 200 pixels wide, is the front layer: his poses are maps, an HDMA squashes him; the night falls in steps of the palettes |
+| 2 Krustyland (`park.s`, `krustyland.py`) | the boss, 200 pixels wide, is the front layer: his poses are maps, an HDMA squashes him; the balloon at the start has that layer before him; the night falls in steps of the palettes |
 | 3 cemetery | the lift; the lightning; two scenes |
 | 4 Moe's tavern | shelves and counter painted in the layers, sprites when they move |
+| the bonus rounds (`bonus.s`, `bonus.py`) | in stage 4's program; the four large heads are one layer, a seat of 64 pixels each, and mode 2's offsets give each its own height; the balloons and hands are sprites |
 | 5 butte (`gorge.s`) | the waterfall's colours and its held sound; the gorge and the river bank, pictures in both layers, with the arcade's dream wave |
 | 6 dreamland (`gorge.s`) | a sky each of whose lines has its own place; the street's rise and fall; all grows white |
 | 7 channel 6 | doors as wide as the screen, painted in the front layer while they stand; the curtain; that layer rising with the helicopter |
@@ -67,7 +74,7 @@ screen, written by hand. `picks.py` has the arcade begin a stage with each of th
 
 Not as the arcade:
 
-- The two bonus rounds, after stage 1 and before stage 7, are not there: the next stage follows.
+- In the bonus rounds, where many sprites meet on a line (an explosion over WINNER or 4TH), parts of them are left out for some frames.
 - The picture is 256 pixels wide, not 320. The camera follows the player ahead and never leaves the one behind.
 - Over 17 cells on a line the console leaves some out. Which ones changes from frame to frame (`take_turns`, main.s), so with a
   crowd close together all flicker a little and nobody is missing for long.
@@ -89,15 +96,17 @@ Not as the arcade:
   have more sprites than the console shows, those wholly behind others are left out (`within_limits`): 51 pixels of the
   shot are lost to it.
 - The select screen's panels are 64 pixels wide, not 72, and the time left is in the player's bar (PICK).
-- The ranking is the arcade's own, always: a game's score does not get into it. PRESS START does not show the credits.
+- The ranking is the arcade's own, always: a game's score does not get into it.
 - The striker and the shovel goon (types 12 and 13) come at the higher levels only (from 4; two players start at 2) and
   are not translated.
-- The credits are fixed at the start of a game: there is no coin slot.
-- The top two lines are black for a frame when CONTINUE or PUSH START changes. Now and then a picture is shown twice (Speed, below).
+- On the boss's screen of stage 1 the part of the last lamp post that is beside the clouds is in the bars' layer, in its nearest two
+  colours: a line of two clouds, the post and the bars' faces has a sprite more than the console shows.
+- The coin's sound is its first second. Two names picked at nearly the same time sound together; of other voices only one does.
+- The top two lines are black for a frame when the words of a seat's bar change. Now and then a picture is shown twice (Speed, below).
 
 ## The cartridge
 
-8 MB, the most an SA-1 can take, and some 120 KB of them are free. The SA-1 shows 7 of its 8 blocks of a megabyte at once (`pool.py`):
+8 MB, the most an SA-1 can take, and some 14 KB of them are free. The SA-1 shows 7 of its 8 blocks of a megabyte at once (`pool.py`):
 
 | block | where a program sees it | what is in it |
 |---|---|---|
@@ -118,7 +127,7 @@ begins with a write to the SA-1's bank registers and a jump. What makes eight st
   the cartridge's RAM behind the title card. The sound images are packed over the one before them.
 - *The attract mode's screens* packed the same way, 795 KB instead of 2,415.
 
-By stage the groups take 113, 69, 169, 103, 124, 101, 118 and 185 KB; the sounds of all take 2,530 KB.
+By stage the groups take 113, 69, 170, 217 (the bonus rounds' among them), 124, 98, 118 and 185 KB; the sounds of all take 2,615 KB.
 
 A new frame's cells are unpacked to the cartridge's RAM by the SA-1 while the console draws, and the vertical blank copies
 them from there, 256 bytes a time, 8 blocks of 4 cells at most. A frame of more blocks comes in two parts: the object shows its
@@ -152,7 +161,7 @@ Against the arcade's recording stage 1's songs keep within some 2 dB up to 4 kHz
 ### The arcade's own music (MSU-1)
 
 `--msu1` makes a cartridge that plays the music from files beside it, for an MSU-1: `simpsons_msu1.sfc`, an empty
-`simpsons_msu1.msu` and 35 files `simpsons_msu1-N.pcm` (333 MB; N is the arcade's sound command). `sound/msu.py` takes them down from
+`simpsons_msu1.msu` and 41 files `simpsons_msu1-N.pcm` (343 MB; N is the arcade's sound command). `sound/msu.py` takes them down from
 the arcade's sound program, in stereo at 44,100 Hz, each alone. A song goes round where the arcade's does: the round's length is when
 its notes begin again. Two bosses' songs get faster and faster; 8D does so for 5 minutes, and is that long. The effects stay the
 console's. Without the chip, or a tune's file, the cartridge plays its own music. The one without the option is the same as ever.
@@ -260,12 +269,12 @@ The captures are the project's own playthroughs, `tests/controls/simpsons2p`:
 |---|---|---|
 | 1, with the players and the collisions in all stages | 114 | 144,298 |
 | 2 | 18 | 27,085 |
-| 3 | 14 | 30,935 |
-| 4 | 15 | 30,632 |
-| 5 | 14 | 22,526 |
-| 6 | 14 | 25,796 |
-| 7 | 15 | 33,408 |
-| 8 | 14 | 34,112 |
+| 3 | 14 | 32,191 |
+| 4, with the bonus rounds | 17 | 33,173 |
+| 5 | 14 | 22,559 |
+| 6 | 14 | 25,456 |
+| 7 | 15 | 34,534 |
+| 8 | 14 | 34,223 |
 
 All give the same as the arcade's but those `make.py`'s KNOWN counts, a few captures a stage, each with its reason: what the console draws by itself
 (palettes, pictures, what clears the screen), animations that are not here, reads of a table's address. The check fails if their number
@@ -293,7 +302,5 @@ next half, some 90 ms, in a frame that is late already.
 
 ## What is left
 
-1. The two bonus rounds. There are some 120 KB for them; more room: song 8000 as notes (some 236 KB), the sound images packed
-   each over the one before (19 KB).
-2. A run on a console.
-3. What Not as the arcade lists.
+1. A run on a console.
+2. What Not as the arcade lists.

@@ -3,7 +3,7 @@ Name:        build.py
 Description: builds the Super Nintendo port: the data from the ROM set (convert.py), the program (ca65), the cartridge
 
 Usage: python ports/snes/build.py [--stage=N] [--demo] [--meter] [--tune] [--no-check] [--quick] [--sound] [--fewer-npcs] [--hold-goons[=N]]
-                                    [--picked=AB] [--pads=FILE] [--lives=N] [--make=N] [--msu1]
+                                    [--picked=AB] [--pads=FILE] [--lives=N] [--make=N] [--msu1] [--bonus=N]
 Writes build/snes/simpsons.sfc (with --demo, simpsons_demo.sfc, whose pads are demo.inc's; with --meter, _meter.sfc, whose screen is dark from the line where a frame's work ends). --tune (_tune)
 has the music alone, to compare it with the arcade's. --fewer-npcs (_fewer_npcs) leaves the stage's passers-by out and
 --hold-goons (_hold_goons) keeps goons beside the screen while N, or 2, are on it: fewer sprites on a line. --no-check
@@ -12,7 +12,8 @@ and the data as the last build left them: the console's own program alone is new
 --picked=AB (_picked) goes straight to the stage with 1P's character A and 2P's B (0 Marge, 1 Homer, 2 Bart, 3 Lisa,
 4 nobody), as --demo does; --pads=FILE (_pads) begins at the select screen with FILE's pads.
 --stage=N (simpsons_krustyland, simpsons_stage3) is the same cartridge, but goes straight to that stage, with --picked's characters or 2 and 1,
-and N lives each with --lives=N. --make=N makes the translated code and the data of the stage N alone, for a --quick build after it.
+and N lives each with --lives=N. --bonus=N (simpsons_bonus1, simpsons_bonus2) goes straight to that
+bonus round, likewise. --make=N makes the translated code and the data of the stage N alone, for a --quick build after it.
 --msu1 (_msu1) is a cartridge that has the arcade's own music from an MSU-1, with its files beside it (sound/msu.py); without
 the chip, or a tune's file, it plays its own.
 Needs build/bin/kref too.
@@ -22,6 +23,7 @@ cartridge image holds game data: it stays in build/, which git ignores.
 import hashlib
 import os
 import pickle
+import random
 import re
 import subprocess
 import sys
@@ -35,19 +37,24 @@ ROOT = HERE.parents[1]
 OUT = ROOT / "build" / "snes"
 FIRST_DATA = OUT / "data"
 TRANSLATED, DATA = (OUT / "translated", FIRST_DATA) if STAGE == 1 else (OUT / f"translated{STAGE}", OUT / f"data{STAGE}")
-sys.path[:0] = [str(HERE), str(HERE / "translate")]
+sys.path[:0] = [str(HERE), str(HERE / "translate"), str(HERE / "reel")]
+import letters  # noqa: E402
 import pool  # noqa: E402
 
 # The cartridge: pool.py. The first 32 KB of a stage's block are the console's program
 PROGRAMS = (1, 2, 3, 4, 5, 6, 7, 8)        # the stages there are
+HEADER_AT = 0x7FB0          # of a program's bank (lorom.cfg.in)
+LENT_TO = 4                 # the stage that can have some of its data in stage 1's block (join)
 REELS_AT = 0x10000          # the drawn screens, which stage 1 alone has
 SOUND_BANK = 0xFFF0         # what a bank of 64 KB has of the sounds, a multiple of the 48 bytes that are handed over at once
+BIG_TO = 0x7E3000             # and CONTINUE? (main.s)
 IMAGE_TO = 0x7F0000            # where the sound's processor's RAM is unpacked before it is handed over (sound.s),
 IMAGE_BASE = 2                  # and the stage whose the others are packed upon: with it they are the smallest
 SOUND_RUNS = tuple((block * pool.BLOCK + 0x10000, 15) for block in (4, 5, 6, 7))    # the banks one behind the other that can have them: the last
                                 # for the stages from 5 on
 REEL_SCRIPTS = (("story_untouched.txt", 1490, 2380), ("attract.txt", 3, 5201), ("one_player_lisa.txt", 3, 754))
 import translate  # noqa: E402
+import bonus  # noqa: E402
 import krustyland  # noqa: E402
 import picks  # noqa: E402
 import stages  # noqa: E402
@@ -99,11 +106,29 @@ def make_later():
         runs.append(run_kref(script, stages.picture_frames(STAGE), DATA / "pictures"))
     for scene in scenes:
         picks.capture(ROOT / "build/bin/kref", ROOT / "rom/simpsons2p.zip", DATA / f"picks{scene.step}", STAGE, (scene.step, scene.opening))
+    if stages.STAGES[STAGE].bonus:
+        runs += make_bonus()
     runs.append(run_kref(DATA / f"picks{scenes[0].step}/21/pads.txt", stages.STAGES[STAGE].title_frames, DATA / "title"))
     if any([run.wait() for run in runs]):
         raise SystemExit("the translated code or the arcade's RAM")
     subprocess.run([sys.executable, str(HERE / "convert.py"), str(DATA), "frames"], check=True)
     make_sound()
+
+
+def make_bonus():
+    """The arcade's RAM in the bonus rounds (bonus.py)"""
+    recordings = {number: ROOT / f"tests/controls/simpsons2p/bonus{number}.txt" for number in bonus.FRAMES}
+    runs = [run_kref(recordings[number], frames, DATA / f"bonus{number}") for number, frames in bonus.FRAMES.items()]
+    # the way to the television station with all four of the family, and with each of them missing
+    for there in (0xF, 0xE, 0xD, 0xB, 0x7):
+        script = DATA / f"bonus2_{there:X}.txt"
+        # (without the buttons that the recording has from there on: they end the scene)
+        lines = [line for line in recordings[2].read_text().splitlines() if line.split()[:1] and line.split()[0].isdigit() and int(line.split()[0]) < bonus.ROAD_BEGINS]
+        script.write_text("\n".join([*lines, f"{bonus.ROAD_BEGINS} poke 4885 {there:02X}", ""]))
+        runs.append(run_kref(script, (bonus.ROAD, *[bonus.ROAD_ABOVE] * (there == 0xF)), DATA / f"bonus2_{there:X}"))
+    for step in bonus.STEPS.values():
+        picks.capture(ROOT / "build/bin/kref", ROOT / "rom/simpsons2p.zip", DATA / f"picks{step}", STAGE, (step, bonus.BEGINS))
+    return runs
 
 
 def make_data():
@@ -223,7 +248,7 @@ def translated_of(stage):
 
 
 def units_of(stage):
-    return [name for name in ("enemies", "players", "scenery", "stage", "own") if (translated_of(stage) / f"{name}_code.o").exists()]
+    return [name for name in ("enemies", "players", "scenery", "stage", "own", "bonus") if (translated_of(stage) / f"{name}_code.o").exists()]
 
 
 def unit_size(stage, unit):
@@ -238,8 +263,8 @@ def plan(room):
     wanted = []
     for stage in PROGRAMS:
         plans[stage] = {"units": {}, "apart": {}, "sounds": sound_places(stage, places)}
-        apart = (data_of(stage) / "apart.bin").read_bytes()
-        wanted += [(len(apart[at:at + 0x10000]), stage, "apart", at >> 16, apart[at:at + 0x10000]) for at in range(0, len(apart), 0x10000)]
+        apart = pickle.loads((data_of(stage) / "apart.pk").read_bytes())
+        wanted += [(len(part), stage, "apart", number, part) for number, part in enumerate(apart)]
         wanted += [(unit_size(stage, unit), stage, "units", unit, None) for unit in units_of(stage)]
     for size, stage, kind, name, data in sorted(wanted, key=lambda own: -own[0]):
         place = room.take(size, [stage], f"stage {stage}'s {kind} {name}")
@@ -261,6 +286,11 @@ def link(arguments, options, name):
             [f'.include "sound{scene}/sound.inc"' for scene in scenes] + ["sound_image_bytes: .word " + ", ".join(f"S{scene}_SOUND_IMAGE_BYTES" for scene in scenes)]
             + ["sound_sets: .word " + ", ".join(f".loword(S{scene}_sound_set)" for scene in scenes)]) + "\n")
     subprocess.run(["ca65", "--bin-include-dir", str(TRANSLATED), "-o", str(DATA / "window.o"), str(DATA / "window.s")], check=True)
+    if stages.STAGES.get(STAGE) and STAGE > 2 and stages.STAGES[STAGE].bonus:
+        # the bonus rounds' animations, at the same place: a group of their own (bonus.s's BONUS_GROUP)
+        subprocess.run(["ca65", "--bin-include-dir", str(TRANSLATED), "-o", str(DATA / "bonus_window.o"), str(DATA / "bonus_window.s")], check=True)
+        (DATA / "bonus_window.cfg").write_text('MEMORY { STEPS: start = $410000, size = $10000, type = ro, file = %O; }\nSEGMENTS { ANIMATIONS: load = STEPS, type = ro; }\n')
+        subprocess.run(["ld65", "-C", str(DATA / "bonus_window.cfg"), "-o", str(DATA / "bonus_window.bin"), str(DATA / "bonus_window.o")], check=True)
     areas, segments = [], []
     for unit, (place, size) in own["units"].items():
         areas.append(f'    {unit.upper()}: start = ${pool.seen(place, STAGE):06X}, size = ${size:X}, type = ro, file = "{OUT / name}.{unit}", fill = yes;')
@@ -273,19 +303,27 @@ def link(arguments, options, name):
     after = [stage for stage in PROGRAMS if stage > STAGE][:1]
     groups = pickle.loads((DATA / "groups.pk").read_bytes())
     # (behind the groups the converter made: what the sound's processor begins with)
-    image_group = max(groups) + 1
+    if (DATA / "bonus_window.bin").exists():
+        groups[2 + len(stages.STAGES[STAGE].scenes)] = [(0x410000, (DATA / "bonus_window.bin").read_bytes())]
+    big_group = max(groups) + 1     # (CONTINUE? and its seconds: main.s's big_begin)
+    groups[big_group] = [(BIG_TO, (DATA / "big.bin").read_bytes())]
+    image_group = big_group + 1
     for number, image in enumerate(images):
         groups[image_group + number] = [(IMAGE_TO, image)]
-    defines = ["ROM_SIZE=13", f"STAGE={STAGE}", f"PACK_GROUPS={max(groups) + 1}", f"IMAGE_GROUP={image_group}", f"SOUND_IMAGE={IMAGE_TO}", *[f"NEXT_STAGE={stage}" for stage in after],
+    defines = ["ROM_SIZE=13", f"STAGE={STAGE}", f"PACK_GROUPS={max(groups) + 1}", f"IMAGE_GROUP={image_group}", f"BIG_GROUP={big_group}", f"BIG_TO={BIG_TO}", f"SOUND_IMAGE={IMAGE_TO}", *[f"NEXT_STAGE={stage}" for stage in after],
                *[f"APART_{number}={pool.seen(place, STAGE)}" for number, (place, _) in own["apart"].items()],
                f"CELL_UNPACK={own['unpack']}"] + [
         f"{option.upper()}={values.get(option, 1)}" for option in options]
     if STAGE == 1:
+        reels = re.search(r"^reel_start = \$([0-9A-F]+)", (DATA / "reels.inc").read_text(), re.M)[1]
+        (DATA / "title.inc").write_text("\n".join(letters.title_words((DATA / "reels.bin").read_bytes(), int(reels, 16) - pool.seen(REELS_AT))) + "\n")
         # the pads of demo.inc begin after the select screen; those of a file, on it
         if "picked" not in options and ("demo" in options or "start_at" in options):
             defines.append(f"PICKED={values['picked']}")
     if "lives" in arguments:
         defines.append(f"START_LIVES={arguments['lives']}")
+    if "bonus" in arguments:
+        defines.append(f"START_BONUS={arguments['bonus']}")
     defines += ["ZOOMED=1"] * (STAGE == 2 or STAGE > 2 and stages.STAGES[STAGE].zoomed != ())
     if STAGE > 2:
         defines += [f"TITLES={len(stages.STAGES[STAGE].title)}"] + ["BOLTS=1"] * any(scene.bolt for scene in stages.STAGES[STAGE].scenes) + [
@@ -380,12 +418,22 @@ def on_bases(groups):
                 if not over or stage != pool.LAST:
                     pieces.append((to, piece, bases[to] if over else b"", (stage,)))
             found[stage][group] = pieces
+    # CONTINUE?, the same in all
+    bigs = {stage: found[stage][max(groups[stage]) - len(sound_sets(stage))] for stage in found}
+    if len({pieces[0][:2] for pieces in bigs.values()}) != 1 or any(pieces[0][0] != BIG_TO for pieces in bigs.values()):
+        raise SystemExit("CONTINUE? is not the same in all the stages")
+    for pieces in bigs.values():
+        pieces[:] = [(*pieces[0][:2], b"", tuple(found))]
     # the instruments: a good part of them is in some stages' songs
     images = {(stage, group): pieces[0][1] for stage in found for group, pieces in found[stage].items() if pieces[0][0] == IMAGE_TO and group > max(
         number for number in groups[stage]) - len(sound_sets(stage))}
     base = next(image for (stage, _), image in images.items() if stage == IMAGE_BASE)
     for (stage, group), image in images.items():
         found[stage][group] = [(IMAGE_TO, base, b"", tuple(found))] + [(IMAGE_TO, image, base, (stage,))] * (image != base)
+    # (the bonus rounds' in three, for there is no place left that has room for all of it)
+    group = max(group for stage, group in images if stage == LENT_TO)
+    image, part = images[LENT_TO, group], -(-len(images[LENT_TO, group]) // 48) * 16
+    found[LENT_TO][group] = [(IMAGE_TO, base, b"", tuple(found))] + [(IMAGE_TO + at, image[at:at + part], base[at:at + part], (LENT_TO,)) for at in range(0, len(image), part)]
     return found
 
 
@@ -400,13 +448,42 @@ def join(room, name):
         banks[stage] = bytearray((OUT / f"{part}.bank").read_bytes())
         for unit, (place, _) in pickle.loads((OUT / f"{part}.plan").read_bytes())["units"].items():
             room.put(place, (OUT / f"{part}.{unit}").read_bytes())
+    # what the programs leave of their banks is as good as any other place
+    ends = {}
+    for stage in PROGRAMS:
+        ends[stage] = int(re.search(r"^RODATA +[0-9A-F]+ +([0-9A-F]+) ", (OUT / f"{name}{part_of(stage)}.map").read_text(), re.M)[1], 16) + 1 - 0x8000
+        room.free.append([pool.program_block(stage) * pool.BLOCK + ends[stage], HEADER_AT - ends[stage]])
+    print(f"the programs leave {sum(HEADER_AT - end for end in ends.values()) >> 10} KB")
     wanted = {}             # (a piece of some stages is there once)
     for stage in PROGRAMS:
         for group, pieces in groups[stage].items():
             for index, (to, piece, base, sharing) in enumerate(pieces):
                 wanted.setdefault((sharing, to, made[piece, base]), []).append((stage, group, index))
-    for (sharing, to, data), users in sorted(wanted.items(), key=lambda own: (-len(own[0][0]), -len(own[0][2]))):
-        place = room.take(len(data), sharing, f"group {users[0][1]} of {sharing}")
+    # (stage 4 has the bonus rounds besides; what its console's CPU unpacks can be in block 0, which unpack.s shows it meanwhile)
+    lent = {own: own[0] == (LENT_TO,) and min(group for _, group, _ in users) > 2 for own, users in wanted.items()}
+    # where each is: the largest first, and what had no place left in a try sooner in the next
+    free = [list(own) for own in room.free]
+    print(f"to be placed: {sum(len(own[2]) for own in wanted)} bytes, in {sum(size for _, size in free)}")
+    for attempt in range(6000):
+        if attempt % 150 == 0:
+            weight = {}         # (from the beginning, with other chances)
+        chance = random.Random(attempt)
+        room.free, found = [list(own) for own in free], []
+        for own in sorted(wanted, key=lambda own: -len(own[2]) * weight.get(own, 1) * (1 + (attempt > 9) * chance.random() * 0.4)):
+            in_lent = lent[own] and any(place < pool.BLOCK and size >= len(own[2]) for place, size in room.free)
+            try:
+                place = room.take(len(own[2]), (1,) if in_lent else own[0], f"group {wanted[own][0][1]} of {own[0]}", (0,) if in_lent else None)
+            except SystemExit as full:
+                last = full
+                weight[own] = weight.get(own, 1) + 0.25
+                break
+            found.append((own, in_lent, place))
+        else:
+            break
+    else:
+        raise last
+    for (sharing, to, data), in_lent, place in found:
+        users = wanted[sharing, to, data]
         room.put(place, data)
         for stage, group, index in users:
             sizes[stage] = sizes.get(stage, 0) + len(data) // len(sharing)
@@ -415,12 +492,14 @@ def join(room, name):
             at = (table & 0x7FFF) + 32 * group + 8 * index
             if index > 3:
                 raise SystemExit(f"stage {stage}'s group {group}: {index + 1} pieces")
-            banks[stage][at:at + 8] = pool.seen(place, stage).to_bytes(4, "little") + to.to_bytes(4, "little")
+            seen = 0x80D00000 + place if in_lent else pool.seen(place, stage)
+            banks[stage][at:at + 8] = seen.to_bytes(4, "little") + to.to_bytes(4, "little")
     for stage, bank in banks.items():
         if len(bank) != pool.BANK:
             raise SystemExit("a stage's bank is not as build.py has it")
-        room.put(pool.program_block(stage) * pool.BLOCK, bank)
-    print("packed, by stage: " + ", ".join(f"{size >> 10} KB" for size in sizes.values()) + f"; free: {room.left() >> 10} KB")
+        room.put(pool.program_block(stage) * pool.BLOCK, bank[:ends[stage]])
+        room.put(pool.program_block(stage) * pool.BLOCK + HEADER_AT, bank[HEADER_AT:])
+    print("packed, by stage: " + ", ".join(f"{size >> 10} KB" for _, size in sorted(sizes.items())) + f"; free: {room.left() >> 10} KB")
     cartridge = room.data
     cartridge[0x7FDC:0x7FE0] = b"\xFF\xFF\x00\x00"
     checksum = sum(cartridge) & 0xFFFF
@@ -452,7 +531,7 @@ def with_sprites():
 
 def convert_rest():
     """What the converter makes of the stages besides the sprites, of those for which something is new"""
-    runs, sources = [], [HERE / name for name in ("convert.py", "cells.py", "stages.py", "krustyland.py", "picks.py", "translate/animations.py", "translate/translate.py")]
+    runs, sources = [], [HERE / name for name in ("convert.py", "bonus.py", "cells.py", "stages.py", "krustyland.py", "picks.py", "translate/animations.py", "translate/translate.py")]
     places = pickle.loads((OUT / "pool.pk").read_bytes())["places"]
     for stage in PROGRAMS:
         folder = data_of(stage)
@@ -478,8 +557,8 @@ def main():
     arguments = dict(argument[2:].split("=") for argument in sys.argv[1:] if argument.startswith("--") and "=" in argument)
     options = [option.replace("-", "_") for option in ("demo", "picked", "pads", "meter", "tune", "fewer-npcs", "hold-goons", "msu1")
                if any(argument.split("=")[0] == f"--{option}" for argument in sys.argv[1:])]
-    first = int(arguments.get("stage", "1"))
-    name = "_".join(["simpsons"] + ["krustyland" if first == 2 else f"stage{first}"] * (first > 1) + options)
+    first = 4 if "bonus" in arguments else int(arguments.get("stage", "1"))
+    name = "_".join(["simpsons"] + [f"bonus{arguments['bonus']}" if "bonus" in arguments else "krustyland" if first == 2 else f"stage{first}"] * (first > 1) + options)
     words = " ".join(sys.argv)
     if "--part=" in words:
         DATA.mkdir(parents=True, exist_ok=True)

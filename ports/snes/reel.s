@@ -3,6 +3,9 @@
 ; as far ahead of the picture as there is room
 ; The two layers' tiles and maps are where the street has them; the third layer is the reel's own
 .include "reels.inc"
+.if STAGE = 1
+.include "title.inc"            ; (reel/letters.py: its words, of the title screen's own letters)
+.endif
 
 REEL_TEXT     = $7000           ; the third layer's map, and its tiles, from the 128th on
 START_BUTTON  = $1000
@@ -10,6 +13,8 @@ DEMO_FRAMES   = 1400            ; the attract's game, as long as the arcade's,
 DEMO_SKIPS    = TITLE_STEPS     ; whose pads (demo.inc) begin with the title card, which it has not
 PRESS_START   = 1200            ; how long the title waits for start
 
+TITLE_WORDS   = REEL_TEXT + 32 * 15 + 10    ; PRESS START or INSERT COIN, and CREDIT
+TITLE_CREDIT  = REEL_TEXT + 32 * 27 + 1
 REEL_RING     = $4000           ; the ring, 40:4000-FFFF (reel.cpp has the same)
 REEL_RING_BYTES = $C000
 REEL_FROM     = $3760           ; in the SA-1's RAM: the packed reel, address and bank,
@@ -38,6 +43,10 @@ start_pressed:  .res 2          ; bit 0 the first pad's start, bit 1 the second'
 demo_on:        .res 2          ; the pads are demo.inc's
 attract_on:     .res 2          ; the game is the attract's
 demo_left:      .res 2
+attract_step:   .res 2          ; 1 the attract mode, which start or a coin ends; 2 the title screen, which start ends if there is a credit; else 0
+title_seen:     .res 2          ; what it says: the credits, and 100 while its words are there
+title_job:      .res 2          ; not 0: the vertical blank is to copy
+title_row:      .res 2 * 11
 
 .macro PLAY_REEL which
     lda #.loword(which)
@@ -47,6 +56,7 @@ demo_left:      .res 2
 
 .code
 ; the attract mode, round and round, until someone presses start on the title
+.if STAGE = 1
 attract:
     .a16
     .i16
@@ -54,7 +64,12 @@ attract:
     sta start_held
     lda #START_BUTTON
     sta start_mask
+    lda seat_credits
+    bne @title
 @round:
+    lda #$0001
+    sta attract_step
+    stz coin_fell
     PLAY_REEL reel_family
     bcs @title
     jsr attract_game
@@ -66,19 +81,140 @@ attract:
 @title:
     lda #SOUND_SILENCE
     jsr play_sound
+    lda #$0002
+    sta attract_step
     PLAY_REEL reel_start
     bcs @play
     lda #PRESS_START
     sta demo_left
-:   jsr start_buttons
+    lda #$FFFF
+    sta title_seen
+:   jsr start_or_coin
     bne @play
+    jsr title_says
     jsr sound_frame
     jsr reel_wait
+    lda seat_credits            ; (with a credit it waits as long as it takes)
+    bne :-
     dec demo_left
     bne :-
-    bra @round
+    jmp @round
 @play:
+    stz attract_step
     rts
+
+
+; what ends a reel (Z: nothing): start, in the attract mode a coin too, on the title screen only start with a credit
+start_or_coin:
+    .a16
+    jsr start_buttons
+    jsr take_coins
+    lda attract_step
+    cmp #$0001
+    beq @attract
+    bcc @start
+    lda start_pressed
+    beq :+
+    lda seat_credits
+:   rts
+@attract:
+    lda coin_fell
+    bne :+
+@start:
+    lda start_pressed
+:   rts
+
+
+; the title screen's words, for the vertical blank if they are others: PRESS START comes and goes, INSERT COIN stays
+title_says:
+    .a16
+    lda reel_tick
+    and #$0020
+    beq :+
+    lda seat_credits
+    beq :+
+    bra @says                   ; (no words)
+:   lda #$0100
+    ora seat_credits
+@says:
+    cmp title_seen
+    beq @done
+    sta title_seen
+    ldx #$0000
+@letter:
+    lda title_seen
+    bit #$0100
+    bne :+
+    lda #TITLE_BLANK
+    bra @put
+:   and #$00FF
+    beq :+
+    lda f:title_press,x
+    bra @put
+:   lda f:title_insert,x
+@put:
+    sta title_row,x
+    inx
+    inx
+    cpx #2 * 11
+    bcc @letter
+    inc title_job
+@done:
+    rts
+
+; and the vertical blank's part
+title_copy:
+    .a16
+    stz title_job
+    BYTE_A
+    lda #$80
+    sta $2115
+    lda #16                     ; the words' colours: red, and its shade
+    sta $2121
+    ldx #$0000
+:   lda f:title_reds,x
+    sta $2122
+    inx
+    cpx #8
+    bcc :-
+    WORD_A
+    ldx #TITLE_WORDS
+    stx $2116
+    ldx #$0000
+:   lda title_row,x
+    sta $2118
+    inx
+    inx
+    cpx #2 * 11
+    bcc :-
+    ldx #TITLE_CREDIT
+    stx $2116
+    ldx #$0000
+:   lda f:title_credit,x
+    sta $2118
+    inx
+    inx
+    cpx #2 * 8
+    bcc :-
+    ldx #REEL_TEXT + 8 * TITLE_DIGIT
+    stx $2116
+    lda title_seen
+    and #$000F
+    asl
+    asl
+    asl
+    asl
+    tax
+    ldy #$0008
+:   lda f:title_digits,x
+    sta $2118
+    inx
+    inx
+    dey
+    bne :-
+    rts
+title_reds:
+    .word 0, $001F, $0010, $0010
 
 ; a reel from A (its address), X (bank) to its end, carry clear, or until start, carry set
 play_reel:
@@ -145,12 +281,18 @@ play_reel:
     sta reel_on
     jsr screen_on
 @frame:
-    jsr start_buttons
+    jsr start_or_coin
     bne @pressed
     lda reel_sound
     beq :+
     stz reel_sound
     jsr play_sound
+:   lda attract_step
+    cmp #$0002
+    bne :+
+    lda #$FFFF                  ; (the title screen's picture has the arcade's PRESS START at first: ours is over it in each)
+    sta title_seen
+    jsr title_says
 :   jsr sound_frame
     jsr reel_wait
     lda reel_over
@@ -175,6 +317,8 @@ reel_spin:                      ; (play.c: the picture's work ends here)
     beq reel_spin
     pla
     rts
+
+.endif
 
 ; the third layer as the title card and the street have it. With the screen off
 reel_end:
@@ -223,6 +367,7 @@ start_buttons:
     lda start_pressed
     rts
 
+.if STAGE = 1
 ; the attract's game: the stage with demo.inc's pads. Carry set if start ends it
 attract_game:
     .a16
@@ -247,7 +392,7 @@ attract_game:
     lda #DEMO_FRAMES
     sta demo_left
 @frame:
-    jsr start_buttons
+    jsr start_or_coin
     bne @pressed
     jsr street_frame
     dec demo_left
@@ -391,7 +536,10 @@ reel_nmi:
     WORD_A
     jmp nmi_done
 @lit:
-    lda reel_lines
+    lda title_job
+    beq :+
+    jsr title_copy
+:   lda reel_lines
     beq :+
     lda reel_tick               ; from where on: the frame's number times 157
     BYTE_A
@@ -554,3 +702,4 @@ unpack_banks:                   ; the bank, A, where the reel is
     rtl
 UNPACK_BYTES = * - unpack
 .assert UNPACK_BYTES < $0200, error, "unpack"
+.endif

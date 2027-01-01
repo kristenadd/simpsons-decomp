@@ -41,7 +41,10 @@ POINTER, KEEP, KEEP_2, HOME_Y, KEEP_D, JUMP = 0x2A, 0x2C, 0x2E, 0x30, 0x32, 0x34
 
 
 # the jumps through a table to a routine that returns flags for the one that jumps: where it can go
-TABLE_JUMPS = {0x07C78A: (0x07C78C, 0x07C798)}       # check_enemy_limit: hold_scroll_over_enemy_limit, compare_enemy_limit
+TABLE_JUMPS = {0x07C78A: (0x07C78C, 0x07C798),       # check_enemy_limit: hold_scroll_over_enemy_limit, compare_enemy_limit
+               0x020900: (0x020902, 0x02090A),       # bonus_pan
+               0x020CA5: (0x020CA7, 0x020DA1, 0x020E3A, 0x020CB6, 0x020CD9, 0x020CEA, 0x020D0C, 0x020D38, 0x020D66),     # bonus_2_player
+               0x020F24: (0x020F26, 0x020F61, 0x020F69, 0x020F7B, 0x020F8D, 0x020F9F, 0x020FAE, 0x020FF9)}       # bonus_results
 
 # after these the carry is clear, though they do not set it: a table's handlers have the one of the ASLA that found them
 # there. wrestler_blink_out's ANDA, for its RORA; remove_off_screen's first LDA, when it finds the object gone
@@ -130,6 +133,10 @@ def uses_and_defines(instruction):
     if core in ("dbjnz", "dxjnz"):
         own = set(core[1].upper())
         return used | own, own | set("ZNV")
+    if core == "lmul":
+        return used | set("XY"), set("XYZC")
+    if core == "daa":
+        return used | set("AC"), set("AZNC")
     if core == "sex":
         return used | {"B"}, set("AZN")
     if core == "mul":
@@ -226,8 +233,8 @@ class Program:
         code = self.code[place]
         result = []
         if code.flow in ("branch", "jump"):
-            result.append(self.target(place) if code.target is not None and self.target(place) in self.inside else None)
-            result += [target for target in TABLE_JUMPS.get(place, ()) if target in self.inside]
+            table = [target for target in TABLE_JUMPS.get(place, ()) if target in self.inside]
+            result += table or [self.target(place) if code.target is not None and self.target(place) in self.inside else None]
         if code.flow in ("normal", "branch", "call"):
             following = place + code.length
             result.append(following if following in self.inside else None)
@@ -408,8 +415,8 @@ class Program:
                 if self.is_return(place):
                     result = now if result is None else result & now
                     continue
-                if code.mnemonic == "jmp" and code.target is None:
-                    result = frozenset() if result is None else result & frozenset()
+                if code.mnemonic == "jmp" and code.target is None and place not in TABLE_JUMPS:
+                    result = frozenset()
                 for way in self.ways(place):
                     if way is None:
                         result = frozenset()
@@ -1328,7 +1335,14 @@ class Writer:
                     raise Unsupported("a word's TST with the accumulator live")
                 self.width(state, False)
                 self.emit(f"sta <${KEEP:02X}")
-                self.emit(f"lda {text}")
+                if self.place in IN_PAGE:
+                    self.emit("phx")
+                    self.emit("tyx")
+                    self.emit("lda $00,x")
+                    self.emit("plx")
+                    self.emit("cmp #$00")
+                else:
+                    self.emit(f"lda {text}")
                 self.emit("php")
                 self.emit(f"lda <${KEEP:02X}")
                 self.emit("plp")
@@ -2188,6 +2202,15 @@ REPLACED = {0x03C1B7: {"text": "BMI    $61BF", "condition": "mi", "target": 0x61
             # football_player_start_tackle's branch that a CLR before it has decided
             0x03C674: {"mnemonic": "nop", "text": "NOP", "flow": "normal", "operands": [], "condition": None, "target": None}}
 
+# the bonus rounds' addresses of the 1800 page in a register, and what is counted from one of them to the arcade's RAM
+SPARE_PLACES = {0x0201D3: 0x2700, 0x020224: 0x2700, 0x02025B: 0x2700, 0x020302: 0x2700, 0x021178: 0x2700, 0x0211E2: 0x2700,
+                0x021280: 0x2700, 0x0211DA: -0x2700, 0x0211F7: -0x2700,
+                0x020221: -0xA00}     # (48F0, in the direct page: bonus.s's bonus_results_read_places keeps what it reads at 3EF0 too)
+
+# story_actor_run's pointer to the players' presses (4842), which are in the direct page: what it reads through it
+SPARE_PLACES[0x03E1EF] = -0x4800
+IN_PAGE = {0x03E1F6}
+
 # what the analysis takes for a routine's address in a table, and is not: two of barney_animations
 NOT_CODE = {0x31F7C}
 
@@ -2202,6 +2225,12 @@ def load(set_name="simpsons2p"):
     analysis.run()
     for place, change in REPLACED.items():
         analysis.instructions[place] = dataclasses.replace(analysis.instructions[place], **change)
+    for place, by in SPARE_PLACES.items():
+        code = analysis.instructions[place]
+        operand = code.operands[0]
+        field = "value" if operand.mode == "immediate" else "disp"
+        analysis.instructions[place] = dataclasses.replace(code, operands=[
+            dataclasses.replace(operand, **{field: getattr(operand, field) + by}), *code.operands[1:]])
     for place in NOT_CODE:
         analysis.data_words.pop(place, None)
     analysis.data_words[0x03BA3C] = 0x03A6F3        # stage 8's boss's 31st state, which symbols.txt's count leaves out
@@ -2265,6 +2294,8 @@ if STAGE == 8:
     UNITS["stage"] = UNITS["stage"].replace("rank_far : far", "rank_far : far, entrance_far : far, robot_story_far : far")
 if STAGE > 1:
     UNITS["own"] = {3: ".export scroll_far : far\n", 7: ".export scroll_far : far\n"}.get(STAGE, "")      # (what no other stage has: its boss's, and its own enemies')
+if STAGE == 4:                  # (the two bonus rounds are in this stage's program: bonus.s)
+    UNITS["bonus"] = ".export bonus_intro_far : far, bonus_contest_far : far\n"
 # the window's 8 KB are the goons' bank, 20. Tables of other banks are laid where it or the fixed program have code, which
 # is not needed: (unit whose code their tables of code name, bank, places in the window, how far they move)
 WINDOW_BANK = 20
@@ -2352,7 +2383,8 @@ STAGE_TABLES = {
         ("stage", 31, range(0x7F00, 0x8000)),
         ("stage", 32, range(0x78E1, 0x7930))),
     # Moe's Tavern
-    4: (("scenery", 21, range(0x79F1, 0x7D80)),     # the waves', Moe's
+    4: (("bonus", 16, range(0x7B80, 0x7E09)),       # the bonus rounds'
+        ("scenery", 21, range(0x79F1, 0x7D80)),     # the waves', Moe's
         ("scenery", 21, range(0x7E19, 0x7E53)),     # the props'
         ("enemies", 21, range(0x7E6F, 0x7E7F)),     # Bleeding Gums Murphy's
         ("scenery", 21, range(0x7F0B, 0x7F63)),     # the goon's hat's

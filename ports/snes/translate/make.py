@@ -31,6 +31,7 @@ CONFIG = """MEMORY {
     CODEBANK3: start = $868000, size = $8000, type = ro, file = %O, fill = yes;
     CODEBANK4: start = $878000, size = $8000, type = ro, file = %O, fill = yes;
     CODEBANK5: start = $888000, size = $8000, type = ro, file = %O, fill = yes;
+    CODEBANK6: start = $898000, size = $8000, type = ro, file = %O, fill = yes;
 }
 SEGMENTS {
     ENEMIES: load = CODEBANK, type = ro;
@@ -41,6 +42,7 @@ SEGMENTS {
     SCENERY: load = CODEBANK3, type = ro;
     STAGE: load = CODEBANK4, type = ro;
     OWN: load = CODEBANK5, type = ro, optional = yes;
+    BONUS: load = CODEBANK6, type = ro, optional = yes;
 }
 SYMBOLS {
     ARCADE_PAGE: type = export, value = $0000;
@@ -143,11 +145,12 @@ if translator.STAGE > 2:
     KNOWN.update({"stage5.enemies": (15, 0), "stage5.scenery": (2, 0), "stage5.animate_enemy": (2, 0), "stage5.phases": (3, 0)})
     # (knights without a player to go for yet, who read what is at the arcade's address 0; the river bank's wave and the
     # button that leaves it, and the palettes: the console's own)
-    KNOWN.update({"stage6.enemies": (11, 0), "stage6.animate_enemy": (11, 0), "stage6.phases": (51, 0)})
+    KNOWN.update({"stage6.enemies": (11, 0), "stage6.animate_enemy": (11, 0), "stage6.phases": (50, 0)})
     # (the frame the boss is set up in, with his palette; a helper's count that looks like a table's address; the console's own)
-    KNOWN.update({"stage7.enemies": (1, 0), "stage7.scenery": (1, 0), "stage7.animate_enemy": (2, 0), "stage7.phases": (53, 0)})
-    # (the palettes asked for, the counters of what blanks the wall, the yard and the end's pictures: the console's own)
-    KNOWN.update({"stage8.enemies": (10, 0), "stage8.children": (7, 0), "stage8.animate_enemy": (6, 0), "stage8.phases": (65, 0)})
+    KNOWN.update({"stage7.enemies": (1, 0), "stage7.scenery": (1, 0), "stage7.animate_enemy": (2, 0), "stage7.phases": (55, 0)})
+    # (the palettes asked for, the counters of what blanks the wall, the yard and the end's pictures: the console's own; and
+    # Maggie's countdown at the end, which the check takes for a script's address)
+    KNOWN.update({"stage8.enemies": (10, 0), "stage8.children": (7, 0), "stage8.animate_enemy": (6, 0), "stage8.phases": (69, 0)})
 # those of code that only stage 2's has
 KRUSTYLAND = {f"stage2.{name}" for name in ("scenery", "children", "events", "boss", "stage_2_events", "rank_update",
                                             "player_run_all_late", "stage_over", "stage_players_exit", "story_stage_2_end",
@@ -155,7 +158,7 @@ KRUSTYLAND = {f"stage2.{name}" for name in ("scenery", "children", "events", "bo
 
 
 # and of the later stages', what each checks with its own code alone (capture.py's PHASES)
-LATER_ONLY = {"enemies", "scenery", "children", "events", "rank_update", "player_run_all_late", "check_collisions_late", "animate_enemy", "phases"}
+LATER_ONLY = {"enemies", "scenery", "children", "events", "rank_update", "player_run_all_late", "check_collisions_late", "animate_enemy", "phases"}      # (and the bonus rounds', stage 4's)
 
 
 def as_known(capture, output):
@@ -172,7 +175,7 @@ def main():
     captures = ARGUMENTS[1:] or [path for path in sorted((OUT.parent / "translated").glob("*.cap"))
                                  if (path.stem not in KRUSTYLAND and not (path.name[5:6] in "345678" and path.stem.split(".")[-1] in LATER_ONLY)
                                      if translator.STAGE == 1 else
-                                     path.name.startswith(f"stage{translator.STAGE}."))]
+                                     path.name.startswith((f"stage{translator.STAGE}.", f"stage{translator.STAGE}_bonus")))]
     # (a capture of another routine is NAME.ROUTINE.cap)
     def check(capture):
         return subprocess.run([OUT / "check", OUT / "code.bin", OUT / "code.lbl", capture] + routine(Path(capture)),

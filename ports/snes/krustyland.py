@@ -12,6 +12,18 @@ MERGED = 226                # the first column whose layer B is laid over A: rig
 ARENA = 237
 BOSS_SLOTS = 720
 ARENA_SLOTS = {"a": range(BOSS_SLOTS - 512, 512), "b": range(1)}
+# the opening's balloon, Krusty's head: too large for sprites too, so it has the boss's layer until it has gone up. The camera waits
+# at the stage's start meanwhile, and what the front layer has there is laid over the back one's
+OPENING = 33                # the columns of it
+OPENING_SCROLLS = 43        # and those that come into the video RAM while it is there
+BALLOON = 0x0F              # a character: these animations are the head, the basket with Smithers, the empty one
+BALLOON_HEAD, BALLOON_BASKETS = 0x12, (0x13, 0x22)
+BALLOON_ROWS, BALLOON_TOP = 28, -128    # of its maps, which have both: the basket's place is this far under the head's
+BASKET_DOWN = 96
+BALLOON_PALETTE = 15
+# the players' balloons, Marge's to Lisa's: what of them is above the screen where they hang lowest, 71, 79, 63 and 55 lines down,
+# by whole rows of cells, for these are the bonus rounds' too, which show all of them
+HEADS_ABOVE = {(0x0A, 0x7A0E): -79, (0x0B, 0x7B52): -80, (0x0C, 0x7ED0): -64, (0x0D, 0x7CC8): -64}
 BOSS = 0x9D
 BOSS_PALETTE = 12           # the arcade's
 BALLS = range(6, 8)         # his animations that are the balloons he throws: sprites
@@ -52,6 +64,10 @@ def merged(day, night):
             light, dark = (over(of["b"][index][row], of["a"][index][row]) for of in (day, night))
             layers["a"][index][row] = tuple(tuple(a and a | (b & 0x7FFF) * NIGHT for a, b in zip(*rows)) for rows in zip(light, dark))
             layers["b"][index][row] = empty
+    for index in range(OPENING):
+        for row in range(len(layers["a"][index])):
+            layers["a"][index][row] = over(layers["b"][index][row], layers["a"][index][row])
+            layers["b"][index][row] = empty
     return layers
 
 
@@ -60,19 +76,19 @@ def flipped(cell, across, down):
     return tuple(tuple(reversed(row)) for row in rows) if across else rows
 
 
-def boss(frames):
+def boss(frames, top=BOSS_TOP, rows=BOSS_ROWS):
     """The poses {name: {(x, y): pen}} as (the tiles' pens, the first empty; {name: its map's words, without the palette})"""
     empty = ((0,) * 8,) * 8
     tiles, known, maps = [empty], {empty: 0}, {}
     for name, pixels in frames.items():
         cells = {}
         for (x, y), pen in pixels.items():
-            x, y = x - BOSS_LEFT, y - BOSS_TOP
+            x, y = x - BOSS_LEFT, y - top
             cells.setdefault((x >> 3, y >> 3), {})[x & 7, y & 7] = pen
-        if not all(0 <= x < BOSS_COLUMNS and 0 <= y < BOSS_ROWS for x, y in cells):
+        if not all(0 <= x < BOSS_COLUMNS and 0 <= y < rows for x, y in cells):
             raise SystemExit(f"the boss's pose {name:04X} is larger than his map")
         words = []
-        for row in range(BOSS_ROWS):
+        for row in range(rows):
             for column in range(BOSS_COLUMNS):
                 own = cells.get((column, row), {})
                 cell = tuple(tuple(own.get((x, y), 0) for x in range(8)) for y in range(8))
